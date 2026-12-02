@@ -27,6 +27,12 @@ star -> planet -> life -> land animals -> early humans (primitive AI) -> first i
 - Island city: `startMetropolis`, `medievalHouse`, `MISTAKES`, `pave`, `natureSpot`, `startFixing`, `fixBuilding`, `updateMetropolis`.
 - Town life: `dress`, `getDressed`, `tame`, `rideHorse`, `updateHorse`, `dismount`, `addCarriage`, `addShop`, `JOBS` (blacksmith/baker/stablehand), `ROLES.hiring`, `buyBread`, `updateTown`.
 
+- God powers and minds (section "Realistic graphics" before "Game loop"): `POWERS` list (25 powers, bar at the bottom on land),
+  physics `launch`/`blast`/`updatePhysics` (bodies, things), minds `u.mind` (traits, quirk, memories, bonds, mood, faith),
+  `think` wrapper, `witness` (personality-based reactions), DID alters `giveAlters`/`switchAlter`/`stress`, mind card `cardHTML`.
+- Realistic graphics: ACES tone mapping, sun shadows (`shadowLand`), sky dome, PMREM reflections (`updateEnv`), sea wave shader.
+  Toggle with the 🌗 button. Space = jump (player gravity in `animate`).
+
 ## Where we stopped
 - Last feature added: town life (clothes, horses, carriages, shops with workers). Only syntax-checked.
 - Possible lag with 200 people; far humans (>110) are hidden in `updateMetropolis`. Lower the cap in `maxHumans` if needed.

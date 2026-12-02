@@ -8,7 +8,7 @@
   #ui { position: absolute; top: 10px; left: 10px; user-select: none; }
   #ui, #help { text-shadow: 0 1px 3px #000, 0 0 2px #000; } /* readable on bright sky too */
   #count { color: #8f8; margin-top: 4px; }
-  #help { position: absolute; bottom: 10px; left: 10px; opacity: 0.7; font-size: 14px; user-select: none; }
+  #help { position: absolute; bottom: 4px; left: 10px; opacity: 0.7; font-size: 14px; user-select: none; }
   #speed { position: absolute; top: 10px; right: 10px; user-select: none; display: flex; gap: 4px; }
   #speed button { opacity: 0.7; width: 40px; height: 28px; padding: 0; font-size: 14px; line-height: 1;
                   display: flex; align-items: center; justify-content: center; } /* same size, text centered */
@@ -26,7 +26,7 @@
 </div>
 <div id="speed"></div>
 <div id="nav"></div>
-<div id="help">Drag mouse: look &middot; W/A/S/D: move &middot; E/Q: up/down &middot; Shift: fast &middot; On land: walk or fly over the sea to other islands, Q to dive in &middot; F: fly to planet &middot; In space: hold Shift to warp to other stars and galaxies, H: fly home &middot; 1-7: speed 1x/2x/5x/10x/20x/40x/60x</div>
+<div id="help">Drag mouse: look &middot; W/A/S/D: move &middot; E/Q: up/down &middot; Shift: fast &middot; On land: walk or fly over the sea to other islands, Q to dive in &middot; F: fly to planet &middot; In space: hold Shift to warp to other stars and galaxies, H: fly home &middot; Space: jump &middot; On land: pick a god power at the bottom and click &middot; 1-7: speed 1x/2x/5x/10x/20x/40x/60x</div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -5908,6 +5908,1221 @@ addEventListener("keydown", e => {
   if (i >= 0) setSpeed(SPEEDS[i + 1]);
 });
 
+// ============================================================================
+// ---------- Realistic graphics: sky, shadows, reflections, water ----------
+// ============================================================================
+let realistic = true;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+landSun.castShadow = true;
+landSun.shadow.mapSize.set(2048, 2048);
+Object.assign(landSun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 10, far: 400 });
+landSun.shadow.camera.updateProjectionMatrix();
+landSun.shadow.bias = -0.0005;
+landSun.shadow.normalBias = 0.05;
+land.add(landSun.target);
+
+// A sky dome: deep blue overhead, the fog color at the horizon, and a soft glow around the sun.
+// At the horizon it's exactly the fog color, so faraway hills melt into it.
+const skyUni = { horizon: { value: new THREE.Color() }, zenith: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3() }, sunCol: { value: new THREE.Color() } };
+const skyDome = new THREE.Mesh(new THREE.SphereGeometry(2000, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false, uniforms: skyUni,
+  vertexShader: `varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform vec3 horizon, zenith, sunDir, sunCol; varying vec3 vD;
+    void main() {
+      vec3 d = normalize(vD);
+      vec3 c = mix(horizon, zenith, pow(clamp(d.y, 0.0, 1.0), 0.45));
+      float s = max(dot(d, normalize(sunDir)), 0.0);
+      c += sunCol * (pow(s, 6.0) * 0.18 + pow(s, 60.0) * 0.5); // the bright haze around the sun
+      gl_FragColor = vec4(c, 1.0); // no tone mapping: fog isn't tone mapped either, so the horizon matches
+    }`
+}));
+skyDome.renderOrder = -10;
+skyDome.frustumCulled = false;
+land.add(skyDome);
+
+// Reflections: a tiny copy of the sky is blurred into an "environment map", so shiny things
+// (water, gold, glass, metal) reflect the sky, and everything gets soft light from above.
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envScene = new THREE.Scene();
+const envUni = { top: { value: new THREE.Color() }, mid: { value: new THREE.Color() }, bot: { value: new THREE.Color() }, sunDir: { value: new THREE.Vector3() }, sunCol: { value: new THREE.Color() } };
+envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), new THREE.ShaderMaterial({
+  side: THREE.BackSide, uniforms: envUni,
+  vertexShader: `varying vec3 vD; void main() { vD = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
+  fragmentShader: `uniform vec3 top, mid, bot, sunDir, sunCol; varying vec3 vD;
+    void main() {
+      vec3 d = normalize(vD);
+      vec3 c = d.y > 0.0 ? mix(mid, top, pow(d.y, 0.6)) : mix(mid, bot, pow(-d.y, 0.4));
+      c += sunCol * pow(max(dot(d, normalize(sunDir)), 0.0), 120.0) * 6.0;
+      gl_FragColor = vec4(c, 1.0);
+      #include <encodings_fragment>
+    }`
+})));
+let envRT = null, nextEnv = 0;
+const sunNow = () => { const a = dayTime / DAY_SECONDS * Math.PI * 2; return V(Math.cos(a), Math.sin(a), 0.3).normalize(); };
+function updateEnv() {
+  envUni.mid.value.copy(land.fog.color);
+  envUni.top.value.copy(skyUni.zenith.value);
+  envUni.bot.value.setRGB(0.16, 0.14, 0.1).multiplyScalar(0.25 + clamp01(sunHeight * 3) * 0.75);
+  envUni.sunDir.value.copy(sunNow());
+  envUni.sunCol.value.setRGB(1, 0.95, 0.85).multiplyScalar(landSun.intensity);
+  const rt = pmrem.fromScene(envScene, 0.02);
+  if (envRT) envRT.dispose();
+  envRT = rt;
+  land.environment = realistic ? rt.texture : null;
+}
+
+// Water: little waves move the surface up and down, and the light sparkles on every ripple
+const seaTime = { value: 0 };
+Object.assign(sea.material, { roughness: 0.05, metalness: 0.1, opacity: 0.92 });
+sea.material.userData.bent = true; // we add the planet bend ourselves, together with the waves
+sea.material.onBeforeCompile = sh => {
+  bendCompile(sh);
+  sh.uniforms.seaTime = seaTime;
+  const WAVES = `uniform float seaTime; varying vec3 vSeaW;
+    float seaH(vec2 p, float t) {
+      return sin(p.x * 0.15 + t * 1.3) * 0.25 + sin(p.y * 0.21 - t * 1.1) * 0.2 + sin((p.x + p.y) * 0.9 + t * 2.3) * 0.06
+           + sin((p.x * 0.7 - p.y * 1.3) * 1.7 - t * 3.1) * 0.035 + sin(p.x * 2.9 + p.y * 1.1 + t * 4.0) * 0.018;
+    }`;
+  sh.vertexShader = sh.vertexShader.replace("#include <common>", "#include <common>\n" + WAVES)
+    .replace("#include <begin_vertex>", `#include <begin_vertex>
+      vSeaW = (modelMatrix * vec4(position, 1.0)).xyz;
+      transformed.z += seaH(vSeaW.xz, seaTime);`);
+  sh.fragmentShader = sh.fragmentShader.replace("#include <common>", "#include <common>\n" + WAVES)
+    .replace("#include <normal_fragment_maps>", `#include <normal_fragment_maps>
+      {
+        vec2 p = vSeaW.xz; float h0 = seaH(p, seaTime), e = 0.05;
+        vec3 nW = normalize(vec3(-(seaH(p + vec2(e, 0.0), seaTime) - h0) / e, 1.0, -(seaH(p + vec2(0.0, e), seaTime) - h0) / e));
+        normal = normalize((viewMatrix * vec4(nW, 0.0)).xyz);
+      }`);
+};
+sea.material.needsUpdate = true;
+
+// Shadows: every solid thing on the land casts one (checked twice a second, as new things appear)
+const shadowDone = new WeakSet();
+function shadowLand() {
+  land.traverse(o => {
+    if (shadowDone.has(o)) return;
+    shadowDone.add(o);
+    if (o.isSprite) { o.material.toneMapped = false; return; } // labels and speech bubbles keep their exact colors
+    if (!o.isMesh || o === skyDome) return;
+    if (o === sea) { o.receiveShadow = true; return; }
+    const m = Array.isArray(o.material) ? o.material[0] : o.material;
+    if (!m || m.isShaderMaterial || m.isMeshBasicMaterial || m.transparent) return;
+    o.castShadow = true;
+    o.receiveShadow = true;
+    if (m.envMapIntensity === 1 && m.metalness < 0.5) m.envMapIntensity = 0.5; // shiny metal (gold) keeps its full shine
+  });
+}
+const plainBendLand = bendLand;
+bendLand = () => { plainBendLand(); shadowLand(); };
+
+// The sky light is a bit softer now, because the sky reflections also light things up
+const plainUpdateSky = updateSky;
+updateSky = dt => {
+  plainUpdateSky(dt);
+  if (realistic) landAmbient.intensity *= 0.6;
+  landAmbient.intensity += godFlash;
+};
+
+function beforeLandRender(t) {
+  skyDome.visible = realistic;
+  renderer.shadowMap.enabled = realistic;
+  renderer.toneMapping = realistic ? THREE.ACESFilmicToneMapping : THREE.NoToneMapping;
+  renderer.toneMappingExposure = 0.8;
+  skyDome.position.copy(camera.position);
+  const sd = sunNow();
+  skyUni.horizon.value.copy(land.fog.color);
+  skyUni.zenith.value.copy(land.fog.color).multiply(new THREE.Color(0.45, 0.62, 0.95)).lerp(land.fog.color, dust * 0.8 + smog * 0.5);
+  skyUni.sunDir.value.copy(sd);
+  skyUni.sunCol.value.setRGB(1, 0.85, 0.6).multiplyScalar(clamp01(sd.y * 4 + 0.3) * (1 - dust * 0.9));
+  // The sun's shadow camera follows you, snapped to its pixels so shadows don't shimmer while you walk
+  const snap = 110 / 2048, tx = Math.round(camera.position.x / snap) * snap, tz = Math.round(camera.position.z / snap) * snap;
+  landSun.target.position.set(tx, 0, tz);
+  landSun.position.copy(sd).multiplyScalar(150).add(landSun.target.position);
+  seaTime.value = t;
+  if (realistic && t > nextEnv) { updateEnv(); nextEnv = t + 2; }
+}
+function afterLandRender() { renderer.toneMapping = THREE.NoToneMapping; }
+
+// ============================================================================
+// ---------- Physics: things fly, fall, bounce, roll and float ----------
+// ============================================================================
+const GRAV = 25, bodies = [], things = [];
+const drop = (list, o) => { const i = list.indexOf(o); if (i >= 0) list.splice(i, 1); };
+let godFlash = 0;
+function bodyOf(o) { return bodies.find(b => b.o === o); }
+// Give something a push. From then on, gravity pulls it down until it lands.
+function launch(o, vel, opt = {}) {
+  let b = bodyOf(o);
+  if (!b) {
+    if (o.userData.horse || o.userData.riders?.some(Boolean)) return null; // riders and their horses stay together
+    b = Object.assign({ o, p: o.position.clone(), v: V(0, 0, 0), rx: o.rotation.x, rz: o.rotation.z, spin: V(rand(5), 0, rand(5)),
+      human: humans.includes(o), creature: !things.includes(o) && !trees.includes(o), bounce: 0.35, r: 0.4, float: 0, t: 0 }, opt);
+    bodies.push(b);
+    o.userData.flying = true;
+    if (b.human) {
+      const u = o.userData;
+      u.fixY = null;
+      u.act = null;
+      doAct(o, "startle", 9999, { tag: "flung", bubble: flungLine(o) });
+      stress(o);
+    }
+  }
+  b.v.add(vel);
+  b.resting = false;
+  return b;
+}
+function flungLine(h) {
+  const p = h.userData.p;
+  return p.playful > 0.6 ? pick(["Wheeeee!", "I'm flying!", "Woo-hoo!"]) : p.brave < 0.3 ? pick(["AAAAAH!", "Help me!", "Put me down!"]) : pick(["Whoa!", "Hey!", "What's happening?!", "Not again!"]);
+}
+function landedLine(h) {
+  const p = h.userData.p;
+  if (p.grumpy > 0.7) return pick(["Who did that?!", "Hey! Watch it up there!", "That was NOT funny."]);
+  if (p.playful > 0.7) return pick(["Again! Again!", "Best day ever!", "Can we do that again?"]);
+  if (p.brave > 0.75) return pick(["Is that all you've got?", "Didn't even hurt.", "Ha! I'm fine."]);
+  if (p.brave < 0.3) return pick(["I want to go home...", "Never again. Never.", "My legs are shaking."]);
+  if (p.curious > 0.75) return pick(["Fascinating... people CAN fly!", "I must write this down.", "How did that work?"]);
+  return pick(["Where am I?", "Ow, my back.", "What just happened?", "I feel dizzy..."]);
+}
+// Push everything near a spot away from it (explosions, wind, lightning)
+function blast(p, r, power, up = 0.6) {
+  for (const o of creatures()) {
+    const d = flatDist(o.position, p);
+    if (d > r) continue;
+    const f = power * (1 - d / r) / Math.sqrt(o.userData.size || 1);
+    if (f < 2) continue;
+    const dir = o.position.clone().sub(p).setY(0);
+    if (dir.lengthSq() < 0.01) dir.set(rand(1), 0, rand(1));
+    launch(o, dir.normalize().multiplyScalar(f).add(V(0, f * up, 0)));
+  }
+}
+function finishBody(b) {
+  const o = b.o, u = o.userData, hard = b.v.length();
+  drop(bodies, b);
+  u.flying = false;
+  if (!b.keepTilt) { o.rotation.x = 0; o.rotation.z = 0; }
+  if (b.human) {
+    u.act = null;
+    doAct(o, "sleep", 1 + Math.min(3, hard * 0.15), { tag: "flung", bubble: "😵",
+      next: () => doAct(o, "scratch", 2.5, { bubble: landedLine(o) }) });
+  }
+  if (b.onRest) b.onRest(b);
+}
+function updatePhysics(dt) {
+  for (let i = bodies.length - 1; i >= 0; i--) {
+    const b = bodies[i], o = b.o, p = b.p;
+    if (!o.parent) { bodies.splice(i, 1); continue; }
+    b.t += dt;
+    if (b.held) { o.position.copy(p); continue; }       // in your hand
+    if (b.swim) {                                       // fell into the sea: swim back to the shore
+      const home = o.userData.home || V(0, 0, 0), to = home.clone().sub(p).setY(0).normalize();
+      p.addScaledVector(to, 2 * dt);
+      p.y = -0.7 + Math.sin(b.t * 3) * 0.1;
+      o.rotation.y = Math.atan2(to.x, to.z);
+      if (Math.random() < dt * 2) particle(p.clone().setY(0.1), 0xffffff, V(rand(0.5), 1, rand(0.5)), 0.5, true);
+      if (standHeight(p.x, p.z) > 0.3 || b.t > 60) { b.swim = false; p.y = Math.max(0, standHeight(p.x, p.z)); o.position.copy(p); finishBody(b); }
+      else o.position.copy(p);
+      continue;
+    }
+    if (b.sinking) {
+      p.y -= dt * 1.5;
+      o.position.copy(p);
+      if (Math.random() < dt * 6) particle(V(p.x + rand(1), 0.1, p.z + rand(1)), 0xcfe8ff, V(0, 1, 0), 0.6, true);
+      if (p.y < -6) { land.remove(o); bodies.splice(i, 1); }
+      continue;
+    }
+    if (b.float > 0) { b.float -= dt; b.v.y += (2.5 - b.v.y) * dt * 2; b.v.x *= 0.98; b.v.z *= 0.98; }
+    else b.v.y -= GRAV * dt;
+    if (b.wind) b.v.addScaledVector(b.wind, dt);
+    b.v.multiplyScalar(Math.pow(0.9, dt));              // air slows things down a little
+    p.addScaledVector(b.v, dt);
+
+    // Bounce off buildings (heavy things smash into them)
+    for (const s of solids) {
+      if (!s.parent) continue;
+      const c = solidAt(s), r = s.userData.r * 0.8, d = flatDist(p, c);
+      if (d > r || p.y > groundHeight(c.x, c.z) + (s.userData.dims?.hgt ?? 5) + 1.5) continue;
+      const n = V(p.x - c.x, 0, p.z - c.z);
+      if (n.lengthSq() < 0.001) n.set(1, 0, 0);
+      n.normalize();
+      const vn = b.v.dot(n);
+      if (vn < 0) {
+        if (b.heavy && b.v.length() > 9 && s.userData.dims) hitBuilding(s);
+        b.v.addScaledVector(n, -vn * 1.6);
+      }
+      p.x = c.x + n.x * r; p.z = c.z + n.z * r;
+    }
+
+    const g = standHeight(p.x, p.z), floor = g < 0 ? -0.3 : g + (b.lift || 0);
+    if (p.y <= floor) {
+      p.y = floor;
+      if (g < 0) {                                       // splash into the sea
+        splash(p.clone());
+        if (b.sinks) b.sinking = true;
+        else if (b.human || b.creature) { b.swim = true; b.v.set(0, 0, 0); o.rotation.x = o.rotation.z = 0; }
+        else { b.sinking = true; }
+        o.position.copy(p);
+        continue;
+      }
+      const speed = b.v.length();
+      if (b.roll && Math.abs(b.v.y) < 6) {              // rolling: slopes speed it up, the ground slows it down
+        b.v.y = 0;
+        const gx = groundHeight(p.x + 0.5, p.z) - groundHeight(p.x - 0.5, p.z), gz = groundHeight(p.x, p.z + 0.5) - groundHeight(p.x, p.z - 0.5);
+        b.v.x -= gx * GRAV * dt; b.v.z -= gz * GRAV * dt;
+        b.v.multiplyScalar(Math.pow(0.55, dt));
+        const roll = V(b.v.z, 0, -b.v.x).multiplyScalar(dt / b.r);
+        o.rotateOnWorldAxis(roll.lengthSq() > 0 ? roll.clone().normalize() : UP, roll.length());
+        for (const c of creatures()) if (c !== o && c.position.distanceTo(p) < b.r + 0.8 && speed > 3)
+          launch(c, b.v.clone().multiplyScalar(0.7).add(V(0, 5, 0)));
+        o.position.copy(p);
+        if (speed < 0.4) { b.roll = false; finishBody(b); }
+        continue;
+      }
+      if (speed > 4 && b.v.y < -2) {                     // bounce!
+        b.v.y = -b.v.y * b.bounce; b.v.x *= 0.6; b.v.z *= 0.6;
+        b.spin.multiplyScalar(0.6);
+        if (b.heavy) { for (let k = 0; k < 6; k++) particle(p.clone(), 0x9a8a70, V(rand(2), 1.5, rand(2)), 1.2); if (camera.position.distanceTo(p) < 60) sfx.thud(); }
+        if (b.human && speed > 10) sayBubble(o, pick(["Oof!", "Ow!", "Ouch!", "Bonk!"]));
+        if (b.onBounce) b.onBounce(b);
+      } else {
+        o.position.copy(p);
+        finishBody(b);
+        continue;
+      }
+    }
+    if (!b.roll) {                                       // tumble through the air
+      b.rx += b.spin.x * dt; b.rz += b.spin.z * dt;
+      o.rotation.x = b.rx; o.rotation.z = b.rz;
+    }
+    o.position.copy(p);
+  }
+}
+
+// Everything you can pick up and throw
+function creatures() {
+  return [...humans, ...beasts, ...apes, ...iceBeasts, ...penned, ...horses, ...dinos, ...mammals, ...walkers, ...things]
+    .filter(o => o.parent && o.visible !== false);
+}
+
+// ============================================================================
+// ---------- Human minds: unique personalities, memories, friends, moods ----------
+// ============================================================================
+const TRAITS = ["brave", "curious", "social", "lazy", "grumpy", "playful"];
+const TRAIT_COLORS = { brave: "#f55", curious: "#5cf", social: "#fc5", lazy: "#a8a", grumpy: "#f84", playful: "#5f8" };
+function uniqueTraits(kind) {
+  const base = PERSONALITIES[kind], p = {};
+  for (const k of TRAITS) p[k] = Math.round(clamp01(base[k] + rand(0.25)) * 100) / 100; // no two people are exactly alike
+  return p;
+}
+const JOKES = ["Why did the rock cry? It was a little boulder!", "What do you call a sleeping dinosaur? A dino-snore!",
+  "Why don't eggs tell jokes? They'd crack up!", "What has four legs and can't walk? A table!", "I'm reading a book about gravity. I can't put it down!"];
+const QUIRKS = [
+  { text: "sings all the time", act: h => doAct(h, "dance", 4, { bubble: pick(["🎵 La la laaa!", "🎶 Doo be doo!", "🎵 Hmm hmm hmmm", "🎶 Sun, sun, shiny sun!"]) }) },
+  { text: "talks to trees", act: h => { const t = closest(h, trees, o => o.parent, 30); if (!t) return false; doAct(h, "talk", 5, { to: nearSpot(t.position, 2), face: t, bubble: pick(["Hello, Mr. Tree.", "You look very leafy today.", "Don't tell anyone my secret, okay?"]) }); } },
+  { text: "collects shiny rocks", act: h => doAct(h, "forage", 4, { to: homeSpot(h, 10), bubble: pick(["Ooh, a shiny one!", "This one goes in my collection.", "💎 Mine!"]) }) },
+  { text: "loves stargazing", act: h => sunHeight < -0.1 ? doAct(h, "sit", 8, { bubble: pick(["So many stars...", "I wonder if anyone lives up there.", "That one's my favorite. ⭐"]) }) : false },
+  { text: "does morning exercises", act: h => sunHeight > 0 && sunHeight < 0.5 ? doAct(h, "stretch", 4, { bubble: pick(["One, two! One, two!", "Stretch it out!", "Feel the burn!"]) }) : false },
+  { text: "tells terrible jokes", act: h => { const f = closest(h, humans, o => o !== h && !o.userData.role && !o.userData.flying, 20); if (!f) return false;
+      doAct(h, "talk", 4, { chase: f, near: 1.4, face: f, bubble: pick(JOKES), arrive: () => after(2, () => { if (!f.userData.act?.tag) doAct(f, f.userData.p.grumpy > 0.6 ? "scratch" : "cheer", 2.5, { face: h, bubble: f.userData.p.grumpy > 0.6 ? "Ugh. Terrible." : "Hahaha!" }); }) }); } },
+  { text: "naps anywhere", act: h => doAct(h, "sleep", 6, { bubble: "💤 Just a quick nap..." }) },
+  { text: "dances when happy", act: h => h.userData.mind.mood > 0.6 ? doAct(h, "dance", 4, { bubble: pick(["💃 Woo!", "I feel great!", "Dance with me!"]) }) : false },
+  { text: "counts everything", act: h => doAct(h, "look", 4, { bubble: pick(["...47, 48, 49 trees.", "That's 12 clouds today.", "I've taken 1,000 steps!", "3 birds. No, 4!"]) }) },
+  { text: "writes poems", act: h => doAct(h, "sit", 5, { bubble: pick(["Oh sun, so round and bright...", "Roses are red, rocks are grey...", "The wind... whispers... hmm.", "A poem about soup. Yes."]) }) },
+  { text: "worries a lot", act: h => doAct(h, "scratch", 4, { bubble: pick(["What if the sky falls?", "Did I leave the fire on?", "I have a bad feeling about this.", "What if I forget my own name?"]) }) },
+  { text: "loves animals", act: h => { const a = closest(h, [...beasts, ...horses, ...penned], o => o.parent, 40); if (!a) return false; doAct(h, "wave", 4, { chase: a, near: 3, face: a, bubble: pick(["Here, fluffy fluffy!", "Who's a good animal?", "I love you, little guy!"]) }); } },
+  { text: "practices speeches", act: h => doAct(h, "command", 4, { bubble: pick(["Friends! Neighbors! Hear me!", "If I were king, I'd ban Mondays!", "Vote for me! I'm very nice!"]) }) },
+  { text: "is a total neat freak", act: h => doAct(h, "forage", 4, { to: homeSpot(h, 6), bubble: pick(["So messy!", "Who left this here?", "Clean, clean, clean."]) }) }
+];
+const LIKES = ["sunsets", "rain", "animals", "shiny things", "the sea", "warm fires", "the stars", "flowers", "loud music", "naps", "bread", "big parties"];
+const FEARS = ["thunder", "the dark", "deep water", "being alone", "heights", "bugs", "big crowds", "fire", "loud noises"];
+const GOALS = ["build the tallest house in town", "see every island on the planet", "make 100 friends", "find out what the stars are",
+  "become the best cook ever", "fly like a bird", "write a song everyone sings", "tame a wild horse", "have a big happy family",
+  "invent something amazing", "never be hungry again", "become famous", "meet the Sky Spirit"];
+// Multiple Personality Disorder, today called Dissociative Identity Disorder (DID): a few people
+// have several identities ("alters") who take turns being in charge of the same body.
+const ALTER_TYPES = [
+  { role: "protector", kind: "Brave", intro: ["It's okay. I've got this.", "Stay back, I'll handle it.", "I'm here now. You're safe."] },
+  { role: "little one", kind: "Playful", intro: ["Hi! I'm little! Wanna play?", "Ooh, what's that?", "Hehe! Hello!"] },
+  { role: "caretaker", kind: "Friendly", intro: ["Is everyone okay? Let's all breathe.", "Don't worry, I'll take care of things.", "Hello, friend. How are you feeling?"] },
+  { role: "quiet one", kind: "Shy", intro: ["...hi.", "Too loud. Too many people.", "I'd like to be alone for a bit."] },
+  { role: "grumpy one", kind: "Grumpy", intro: ["Ugh. What now?", "Who woke me up?", "Fine. I'm here. Happy?"] },
+  { role: "dreamer", kind: "Curious", intro: ["Did you ever wonder where the stars go?", "Everything is so interesting!", "I have SO many questions."] }
+];
+const ALTER_NAMES = ["Kai", "Mira", "Juno", "Sol", "Wren", "Ash", "Tilly", "Rex", "Nova", "Bea", "Finn", "Luz", "Moss", "Echo", "Piper", "Rowan"];
+const BACK_LINES = ["Huh? Where was I?", "I lost a little time again...", "Oh! I'm back.", "Wait, how did I get here?"];
+const shuffled = list => list.map(x => [Math.random(), x]).sort((a, b) => a[0] - b[0]).map(x => x[1]);
+
+const plainAddHuman = addHuman;
+addHuman = (pos, young) => {
+  plainAddHuman(pos, young);
+  const h = humans[humans.length - 1], u = h.userData;
+  u.p = uniqueTraits(u.kind); // their own mix of traits, not a copy of everybody else's
+  u.mind = { quirk: pick(QUIRKS), likes: pick(LIKES), fear: pick(FEARS), goal: pick(GOALS), mood: 0.55 + rand(0.15),
+             faith: Math.random() * 0.5, memories: [], bonds: new Map(), born: Math.floor(dayTime / DAY_SECONDS) + 1 };
+  if (Math.random() < 0.1) giveAlters(h);
+};
+function giveAlters(h) {
+  const u = h.userData, used = new Set([u.name]);
+  const host = { name: u.name, kind: u.kind, p: u.p, quirk: u.mind.quirk, role: "host" };
+  const types = shuffled(ALTER_TYPES).slice(0, 1 + (Math.random() < 0.5) + (Math.random() < 0.2));
+  u.alters = [host, ...types.map(t => {
+    const name = pick(ALTER_NAMES.filter(n => !used.has(n)));
+    used.add(name);
+    return { name, kind: t.kind, p: uniqueTraits(t.kind), quirk: pick(QUIRKS), role: t.role, intro: t.intro };
+  })];
+  u.front = 0;
+  u.nextSwitch = landTime + 60 + Math.random() * 150;
+  setLabel(h, "🎭 " + u.name + " the " + u.kind);
+}
+function switchAlter(h, idx) {
+  const u = h.userData;
+  if (idx === u.front || u.flying || u.role) return;
+  const cur = u.alters[u.front], alt = u.alters[idx];
+  cur.voice = u.voice;
+  u.act = null;
+  doAct(h, "stare", 1.8, { bubble: "...", next: () => {
+    u.front = idx;
+    Object.assign(u, { kind: alt.kind, p: alt.p, voice: alt.voice });
+    u.mind.quirk = alt.quirk;
+    setLabel(h, "🎭 " + alt.name + " the " + alt.kind);
+    remember(h, idx ? alt.name + " took over for a while" : "lost some time and woke up as " + u.name + " again", 0);
+    doAct(h, "look", 3, { bubble: idx ? pick(alt.intro) : pick(BACK_LINES) });
+  } });
+  u.nextSwitch = landTime + 60 + Math.random() * 150;
+}
+// Scary moments: someone with DID may switch to their protector
+function stress(h) {
+  const u = h.userData;
+  if (!u.alters || Math.random() > 0.6) return;
+  const prot = u.alters.findIndex(a => a.role === "protector");
+  u.pendingSwitch = prot > 0 ? prot : 1 + Math.floor(Math.random() * (u.alters.length - 1));
+}
+function remember(h, text, feel, say) {
+  const m = h.userData.mind;
+  if (!m) return;
+  const last = m.memories[m.memories.length - 1];
+  if (last && last.text === text && landTime - last.at < 20) return; // already remembered this one
+  m.memories.push({ text, feel, say, at: landTime, day: Math.floor(dayTime / DAY_SECONDS) + 1 });
+  if (m.memories.length > 8) m.memories.shift();
+  m.mood = clamp01(m.mood + feel * 0.25);
+}
+function bond(a, b, amount) {
+  const m = a.userData.mind;
+  if (m && b !== a) m.bonds.set(b, Math.max(-1, Math.min(1, (m.bonds.get(b) || 0) + amount)));
+}
+// Chatting makes friends, shoving makes enemies
+const plainChat = chat;
+chat = (h, friend) => { bond(h, friend, 0.1); bond(friend, h, 0.1); if (h.userData.mind && (h.userData.mind.bonds.get(friend) || 0) > 0.5) remember(h, "had a great talk with " + friend.userData.name, 0.15); plainChat(h, friend); };
+const plainShove = shove;
+shove = (h, other) => { bond(other, h, -0.3); bond(h, other, -0.05); remember(other, "got shoved by " + h.userData.name, -0.3, "Did you see " + h.userData.name + " shove me?!"); plainShove(h, other); };
+const plainSayBubble = sayBubble;
+sayBubble = (h, text) => { if (text) h.userData.lastSaid = text; plainSayBubble(h, text); };
+
+// Each person decides for themselves, based on who they are and what they remember
+const plainThink = think;
+think = h => {
+  const u = h.userData, m = u.mind, p = u.p;
+  if (!m || u.role || u.horse || u.flying) return plainThink(h);
+  const r = Math.random();
+  if (r < 0.1) { if (m.quirk.act(h) !== false && u.act) return; }
+  const friend = closest(h, humans, o => o !== h && !o.userData.role && !o.userData.flying && o.userData.act?.pose !== "sleep", 20);
+  const story = m.memories.filter(x => x.say && landTime - x.at < DAY_SECONDS * 2).pop();
+  if (story && friend && Math.random() < 0.25 * p.social + 0.05) { // gossip about something that happened
+    doAct(h, "talk", 4, { chase: friend, near: 1.4, face: friend, bubble: story.say, arrive: () => {
+      const f = friend.userData;
+      if (!f.act?.tag && f.mind) doAct(friend, "talk", 3, { face: h, bubble: pick(["No way!", "Really?!", "I saw it too!", "Wow...", "That's crazy!"]) });
+      remember(friend, "heard a story from " + u.name, 0.05);
+      story.say = null; // they've told it now
+    } });
+    return;
+  }
+  const rival = closest(h, humans, o => (m.bonds.get(o) || 0) < -0.4, 6);
+  if (rival && Math.random() < 0.6) {
+    doAct(h, "idle", 1, { to: h.position.clone().add(h.position.clone().sub(rival.position).setY(0).setLength(10)), bubble: pick(["Ugh, " + rival.userData.name + " again.", "I'm not talking to " + rival.userData.name + ".", "Hmph!"]) });
+    return;
+  }
+  if (m.faith > 0.65 && Math.random() < 0.06) { doAct(h, "bow", 4, { bubble: pick(["Thank you, Sky Spirit!", "Please watch over us, Sky Spirit.", "I know you're up there!"]) }); return; }
+  if (m.mood < 0.3 && Math.random() < 0.15) { doAct(h, "sit", 6, { bubble: pick(["I'm having a bad day.", "Nobody understands me.", "Sigh...", "I miss the old days."]) }); return; }
+  if (m.fear === "the dark" && sunHeight < -0.1 && Math.random() < 0.2) { sayBubble(h, "It's too dark out here!"); goToBed(h); return; }
+  if (m.likes === "sunsets" && Math.abs(sunHeight) < 0.1 && Math.random() < 0.3) { doAct(h, "sit", 8, { face: h.position.clone().add(sunNow().setY(0).multiplyScalar(10)), bubble: "Look at that sunset... 🌅" }); return; }
+  plainThink(h);
+};
+
+// How people react when a god power happens near them. Everyone reacts their own way.
+function witness(p, r, ev) {
+  const near = humans.filter(h => h.userData.mind && flatDist(h.position, p) < r).sort((a, b) => flatDist(a.position, p) - flatDist(b.position, p));
+  near.forEach((h, i) => {
+    const u = h.userData, m = u.mind, pr = u.p;
+    remember(h, ev.what, ev.feel, ev.say);
+    if (ev.miracle) m.faith = clamp01(m.faith + 0.08);
+    if (ev.scary) { m.faith = clamp01(m.faith + 0.03); if (ev.fear && m.fear === ev.fear) m.mood = clamp01(m.mood - 0.2); stress(h); }
+    if (i > 14 || u.role || u.flying || u.act?.tag === "flung" || u.act?.tag === "frozen") return; // only the closest few react out loud
+    const face = { position: p }, opts = ev.scary ? [
+      [(1 - pr.brave) * 1.5, () => flee(h, face)],
+      [pr.grumpy * pr.brave, () => doAct(h, "chest", 2.5, { face: p, bubble: pick(["Hey! Watch it up there!", "Stop that!", "Who's doing this?!"]) })],
+      [m.faith, () => doAct(h, "bow", 4, { face: p, bubble: pick(["The Sky Spirit is angry!", "Please forgive us!", "We'll be good, we promise!"]) })],
+      [pr.curious * 0.7, () => doAct(h, "look", 4, { to: nearSpot(p, 6), bubble: pick(["What was THAT?", "I have to see this!", "Whoa..."]) })],
+      [0.2, () => doAct(h, "cower", 3, { bubble: "😱" })]
+    ] : [
+      [pr.social * 0.7 + pr.playful * 0.5, () => doAct(h, "cheer", 3, { face: p, bubble: pick(ev.cheers || ["Wow!", "Amazing!", "Yay!"]) })],
+      [m.faith * 1.4, () => doAct(h, "bow", 4, { face: p, bubble: pick(["A miracle!", "Thank you, Sky Spirit!", "It's a sign!"]) })],
+      [pr.curious * 0.8, () => doAct(h, "look", 4, { to: nearSpot(p, 5), bubble: pick(["How is that possible?", "Let me take a closer look.", "Fascinating!"]) })],
+      [pr.grumpy * 0.5, () => doAct(h, "scratch", 3, { bubble: pick(["Show-off.", "Hmph. I've seen better.", "Whatever."]) })]
+    ];
+    let total = opts.reduce((s, o) => s + o[0], 0), x = Math.random() * total;
+    for (const [w, fn] of opts) if ((x -= w) <= 0) { after(i * 0.15, () => { if (!u.flying) fn(); }); break; }
+  });
+}
+
+function updateMinds(dt) {
+  for (const h of humans) {
+    const u = h.userData, m = u.mind;
+    if (!m) continue;
+    const need = (u.hunger + u.tired + u.lonely + u.bored) / 4;
+    m.mood += ((0.7 - need * 0.6) - m.mood) * dt * 0.01; // moods slowly settle, needs pull them down
+    if (u.alters && !u.flying && !u.role && u.act?.tag !== "flung") {
+      if (u.pendingSwitch != null) { switchAlter(h, u.pendingSwitch); u.pendingSwitch = null; }
+      else if (landTime > u.nextSwitch) {
+        const night = sunHeight < -0.1, want = night ? "quiet one" : Math.random() < 0.4 ? "little one" : null;
+        let idx = u.alters.findIndex(a => a.role === want);
+        if (idx < 0 || idx === u.front) idx = u.front ? 0 : 1 + Math.floor(Math.random() * (u.alters.length - 1));
+        switchAlter(h, idx);
+      }
+    }
+  }
+}
+
+// ============================================================================
+// ---------- God powers ----------
+// ============================================================================
+const godFires = [], frogs = [], ICE_MAT = new THREE.MeshStandardMaterial({ color: 0xbfe6ff, transparent: true, opacity: 0.55, roughness: 0.05 });
+const CHAR_MAT = new THREE.MeshStandardMaterial({ color: 0x1c1712, roughness: 1 });
+const GOLD_MAT = new THREE.MeshStandardMaterial({ color: 0xffc83a, metalness: 1, roughness: 0.25 });
+const LAVA_MAT = new THREE.MeshStandardMaterial({ color: 0x331100, emissive: 0xff4400, emissiveIntensity: 1.5, flatShading: true });
+const ROCK_MAT = new THREE.MeshStandardMaterial({ color: 0x5f574f, flatShading: true, roughness: 0.9 });
+const FROG_MAT = new THREE.MeshStandardMaterial({ color: 0x3fae3a, roughness: 0.5 });
+const COIN_GEO = new THREE.CylinderGeometry(0.25, 0.25, 0.06, 16), FROG_GEO = new THREE.SphereGeometry(0.22, 10, 8);
+const near = (list, p, r) => list.filter(o => o.parent && flatDist(o.position, p) < r);
+function groundAt(x, z) { return V(x, Math.max(0, standHeight(x, z)), z); }
+
+// A lightning bolt: a crooked line of light from the clouds to the ground
+function boltMesh(from, to, mat, g, width) {
+  let a = from.clone();
+  const N = 10;
+  for (let i = 1; i <= N; i++) {
+    const b = i === N ? to.clone() : from.clone().lerp(to, i / N).add(V(rand(2.5), 0, rand(2.5)));
+    const len = a.distanceTo(b), m = new THREE.Mesh(new THREE.CylinderGeometry(width, width, len, 5, 1), mat);
+    m.position.copy(a).add(b).multiplyScalar(0.5);
+    m.quaternion.setFromUnitVectors(UP, b.clone().sub(a).normalize());
+    g.add(m);
+    if (width > 0.1 && Math.random() < 0.25 && i < N - 2) boltMesh(b, b.clone().add(V(rand(8), -8 - Math.random() * 6, rand(8))), mat, g, width * 0.5);
+    a = b;
+  }
+}
+function lightning(p) {
+  const g = new THREE.Group(), mat = new THREE.MeshBasicMaterial({ color: 0xe8f0ff, transparent: true, fog: false });
+  boltMesh(p.clone().add(V(rand(10), 70, rand(10))), p, mat, g, 0.22);
+  addBent(g);
+  flashAt(p.clone().add(V(0, 2, 0)), 25, 0.35);
+  godFlash = 2.5;
+  if (camera.position.distanceTo(p) < 150) { sfx.bang(); sfx.boom(1.3); flash = Math.max(flash, 0.3); }
+  let a = 0;
+  fx(dt => { a += dt; mat.opacity = a < 0.3 ? (Math.random() < 0.5 ? 1 : 0.3) : 1 - (a - 0.3) * 3; if (a < 0.6) return true; land.remove(g); return false; });
+  for (let i = 0; i < 20; i++) particle(p.clone().add(V(0, 0.5, 0)), pick([0xffffff, 0xaaccff, 0xffee88]), V(rand(6), 4 + Math.random() * 6, rand(6)), 0.8, true);
+  blast(p, 7, 16);
+  for (const h of near(humans, p, 3)) { sayBubble(h, "⚡😵⚡"); remember(h, "got struck by lightning (and survived!)", -0.4, "I got hit by LIGHTNING! My hair's still standing up!"); }
+  near(trees, p, 5).forEach(burnTree);
+  near(solids, p, 4).forEach(s => s.userData.dims && hitBuilding(s));
+  witness(p, 60, { what: "saw lightning strike the ground", feel: -0.2, scary: true, fear: "thunder", say: "Did you see that lightning?!" });
+}
+
+// Fire: flames on the ground that spread to trees, until rain puts them out
+function flames(parent, n, spread, size) {
+  const list = [];
+  for (let i = 0; i < n; i++) {
+    const f = glowSprite(size);
+    f.material.color.setHex(pick([0xff6a1a, 0xff8c2a, 0xffb040]));
+    f.position.set(rand(spread), size * 0.35, rand(spread));
+    parent.add(f);
+    list.push(f);
+  }
+  return list;
+}
+function ignite(p, life = 20) {
+  const g = new THREE.Group();
+  g.position.copy(p);
+  const fl = flames(g, 7, 2.2, 2.6);
+  addBent(g);
+  const fire = { g, p, life, t: 0, nextSpread: 1 };
+  godFires.push(fire);
+  if (camera.position.distanceTo(p) < 60) sfx.hiss();
+  fx(dt => {
+    if (!g.parent) return false;
+    fire.t += dt;
+    for (const f of fl) { f.scale.setScalar(2 + Math.random() * 1.4); f.material.opacity = Math.min(1, (fire.life - fire.t) / 3); }
+    if (Math.random() < dt * 8) particle(p.clone().add(V(rand(1.5), 1.5, rand(1.5))), 0x333333, V(rand(0.5), 2, rand(0.5)), 3);
+    if ((fire.nextSpread -= dt) < 0) {
+      fire.nextSpread = 2;
+      near(trees, p, 7).forEach(burnTree);
+      for (const h of near(humans, p, 7)) if (!h.userData.act?.tag && !h.userData.role) flee(h, { position: p });
+      near(solids, p, 4).forEach(s => { if (s.userData.dims && !s.userData.godBurnt) { s.userData.godBurnt = true; hitBuilding(s); } });
+    }
+    if (fire.t < fire.life) return true;
+    land.remove(g);
+    drop(godFires, fire);
+    return false;
+  });
+  witness(p, 40, { what: "saw a fire start out of nowhere", feel: -0.2, scary: true, fear: "fire", say: "There was a FIRE, right there!" });
+}
+function burnTree(t) {
+  const u = t.userData;
+  if (u.burning || u.burnt) return;
+  u.burning = true;
+  const top = 4 * t.scale.y, fl = [];
+  for (let i = 0; i < 3; i++) { const f = glowSprite(3); f.material.color.setHex(0xff7722); f.position.set(rand(1), 2 + i * 1.8, rand(1)); t.add(f); fl.push(f); }
+  bendLand();
+  let a = 0, spread = 2.5;
+  fx(dt => {
+    if (!t.parent) return false;
+    if (!u.burning) { fl.forEach(f => t.remove(f)); for (let i = 0; i < 6; i++) steam(t.position.clone().add(V(0, top, 0))); return false; } // rain put it out
+    a += dt;
+    for (const f of fl) f.scale.setScalar(2.5 + Math.random() * 1.5);
+    if (Math.random() < dt * 6) particle(t.position.clone().add(V(rand(1), top + 2, rand(1))), 0x333333, V(rand(0.4), 2, rand(0.4)), 3);
+    if ((spread -= dt) < 0) { spread = 2.5; near(trees, t.position, 6).forEach(o => Math.random() < 0.45 && burnTree(o)); }
+    if (a < 10) return true;
+    fl.forEach(f => t.remove(f));
+    u.burning = false; u.burnt = true;
+    t.traverse(c => { if (c.isMesh) c.material = CHAR_MAT; });
+    t.children.slice(1).forEach(c => { if (c.isMesh) c.scale.multiplyScalar(0.4); }); // the leaves burn away, leaving black stumps
+    return false;
+  });
+}
+
+// Rain: a dark cloud that waters the land, puts out fires and makes trees grow
+function rain(p) {
+  const cloud = new THREE.Group(), cMat = new THREE.MeshStandardMaterial({ color: 0x6d7480, roughness: 1, transparent: true, opacity: 0.95 });
+  for (let i = 0; i < 9; i++) { const s = new THREE.Mesh(new THREE.SphereGeometry(3 + Math.random() * 2.5, 12, 8), cMat); s.position.set(rand(8), rand(1), rand(5)); s.scale.y = 0.6; cloud.add(s); }
+  cloud.position.copy(p).add(V(0, 26, 0));
+  const N = 400, pos = new Float32Array(N * 6);
+  for (let i = 0; i < N; i++) { const x = rand(12), y = Math.random() * 26, z = rand(8); pos.set([x, y, z, x, y - 0.8, z], i * 6); }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const drops = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0xaac8ff, transparent: true, opacity: 0.6 }));
+  drops.position.y = -26;
+  cloud.add(drops);
+  addBent(cloud);
+  let a = 0, tick = 0;
+  fx(dt => {
+    a += dt;
+    cloud.position.x += dt * 1.2;
+    const arr = geo.attributes.position.array;
+    for (let i = 0; i < N; i++) { let y = arr[i * 6 + 1] - dt * 30; if (y < 0) y += 26; arr[i * 6 + 1] = y; arr[i * 6 + 4] = y - 0.8; }
+    geo.attributes.position.needsUpdate = true;
+    const here = V(cloud.position.x, 0, cloud.position.z);
+    if ((tick -= dt) < 0) {
+      tick = 1;
+      if (camera.position.distanceTo(cloud.position) < 70) sfx.splash();
+      for (const f of godFires) if (flatDist(f.p, here) < 14) f.life = Math.min(f.life, f.t + 1);
+      for (const t of near(trees, here, 14)) t.userData.burning = false;
+      if (Math.random() < 0.35) growTree(groundAt(here.x + rand(10), here.z + rand(7)));
+      for (const h of near(humans, here, 14)) {
+        const u = h.userData;
+        if (u.act?.tag || u.role || Math.random() > 0.15) continue;
+        if (u.mind?.likes === "rain" || u.p.playful > 0.7) doAct(h, "dance", 4, { bubble: pick(["I love the rain! 🌧️", "Splish splash!", "Rain dance!"]) });
+        else if (u.p.grumpy > 0.6) doAct(h, "scratch", 3, { bubble: pick(["Great. Now I'm wet.", "Ugh, rain again."]) });
+        else doAct(h, "idle", 1, { to: homeSpot(h, 3), run: true, bubble: "Quick, get inside!" });
+      }
+    }
+    const fade = Math.min(1, a / 2, (20 - a) / 2);
+    cMat.opacity = 0.95 * fade; drops.material.opacity = 0.6 * fade;
+    if (a < 20) return true;
+    land.remove(cloud);
+    return false;
+  });
+  witness(p, 30, { what: "felt a magic rain cloud appear", feel: 0.1, miracle: true, cheers: ["Rain!", "The plants will love this!"] });
+}
+function growTree(spot) {
+  if (standHeight(spot.x, spot.z) < 1) return;
+  addTree();
+  const t = trees[trees.length - 1];
+  t.position.copy(spot);
+  return t;
+}
+
+function meteor(p) {
+  const lava = LAVA_MAT.clone(), rock = new THREE.Mesh(new THREE.DodecahedronGeometry(1.6, 1), lava);
+  const from = p.clone().add(V(40, 90, 25));
+  rock.position.copy(from);
+  addBent(rock);
+  if (camera.position.distanceTo(p) < 200) sfx.whistle();
+  let a = 0;
+  fx(dt => {
+    a += dt / 1.6;
+    rock.position.lerpVectors(from, p, Math.min(1, a));
+    rock.rotation.x += dt * 5;
+    for (let i = 0; i < 3; i++) particle(rock.position.clone(), pick([0xff6622, 0xffaa33, 0x553322]), V(rand(1), rand(1), rand(1)), 0.8, i === 0);
+    if (a < 1) return true;
+    boom(p.clone().add(V(0, 1, 0)), 3);
+    godFlash = 1.5;
+    blast(p, 18, 28);
+    near(solids, p, 10).forEach(s => s.userData.dims && (flatDist(solidAt(s), p) < 6 ? collapse(s) : hitBuilding(s)));
+    near(trees, p, 9).forEach(burnTree);
+    const scorch = new THREE.Mesh(new THREE.CircleGeometry(7, 24), new THREE.MeshBasicMaterial({ color: 0x110b06, transparent: true, opacity: 0.7, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+    scorch.rotation.x = -Math.PI / 2;
+    scorch.position.copy(p).add(V(0, 0.2, 0));
+    addBent(scorch);
+    rock.position.copy(p).add(V(0, 0.8, 0));
+    let c = 0;
+    fx(dt2 => { c += dt2; lava.emissiveIntensity = Math.max(0.2, 1.5 - c * 0.1); return c < 15; }); // the rock slowly cools down
+    return false;
+  });
+  witness(p, 90, { what: "saw a meteor crash from the sky", feel: -0.35, scary: true, fear: "loud noises", say: "A ROCK fell from the SKY! A big burning one!" });
+}
+
+// A tornado: a spinning funnel that sucks things up and flings them away
+function tornado(p) {
+  const g = new THREE.Group(), rings = [];
+  const mat = new THREE.MeshStandardMaterial({ color: 0x8a8378, transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide, roughness: 1 });
+  for (let i = 0; i < 14; i++) {
+    const r = 1 + i * 0.75, m = new THREE.Mesh(new THREE.CylinderGeometry(r + 0.75, r, 2.2, 18, 1, true), mat);
+    m.position.y = i * 2;
+    g.add(m);
+    rings.push(m);
+  }
+  g.position.copy(p);
+  addBent(g);
+  const vel = V(rand(3), 0, rand(3));
+  let a = 0, roar = 0, hit = 0;
+  fx(dt => {
+    a += dt;
+    vel.add(V(rand(4), 0, rand(4)).multiplyScalar(dt)).clampLength(0, 4);
+    g.position.addScaledVector(vel, dt);
+    g.position.y = Math.max(0, groundHeight(g.position.x, g.position.z));
+    rings.forEach((m, i) => { m.rotation.y += dt * (6 - i * 0.2); m.position.x = Math.sin(a * 2 + i * 0.4) * i * 0.12; });
+    const grow = Math.min(1, a / 2, (16 - a) / 2);
+    g.scale.setScalar(Math.max(0.01, grow));
+    const c = g.position;
+    if (Math.random() < dt * 20) particle(c.clone().add(V(rand(4), 0.5, rand(4))), 0x9a8a70, V(rand(4), 2 + Math.random() * 3, rand(4)), 1.5);
+    if ((roar -= dt) < 0) { roar = 0.6; if (camera.position.distanceTo(c) < 90) noise(0.8, 0.12, 380); }
+    for (const o of creatures()) {
+      const off = o.position.clone().sub(c), d = Math.hypot(off.x, off.z);
+      if (d > 13 * grow || off.y > 30) continue;
+      const b = bodyOf(o) || launch(o, V(0, 4, 0));
+      if (!b || b.held) continue;
+      const inward = V(-off.x, 0, -off.z).normalize(), around = V(-off.z, 0, off.x).normalize();
+      b.v.addScaledVector(inward, 18 * dt).addScaledVector(around, 30 * dt).add(V(0, (off.y < 22 ? 34 : 0) * dt, 0));
+      if (off.y > 20) b.v.addScaledVector(inward, -50 * dt); // at the top, it throws them out
+    }
+    for (const t of near(trees, c, 6 * grow)) if (!bodyOf(t) && !t.userData.uprooted) { t.userData.uprooted = true; launch(t, V(rand(4), 10, rand(4)), { keepTilt: true, spin: V(rand(2), 0, rand(2)), bounce: 0.2 }); }
+    if ((hit -= dt) < 0) { hit = 1.5; near(solids, c, 7 * grow).forEach(s => s.userData.dims && Math.random() < 0.5 && hitBuilding(s)); }
+    if (a < 16) return true;
+    land.remove(g);
+    return false;
+  });
+  witness(p, 70, { what: "saw a giant tornado", feel: -0.3, scary: true, fear: "loud noises", say: "A TORNADO! Did you see the cows flying?!" });
+}
+
+function earthquake(p) {
+  let a = 0, tick = 0;
+  if (camera.position.distanceTo(p) < 200) sfx.roar();
+  fx(dt => {
+    a += dt;
+    if (flatDist(camera.position, p) < 120) flash = Math.max(flash, 0.35 * (1 - a / 7));
+    if ((tick -= dt) < 0) {
+      tick = 0.4;
+      if (camera.position.distanceTo(p) < 120) { noise(0.5, 0.18, 120); tone(40, 0.5, "sine", 0.3, 30); }
+      for (let i = 0; i < 10; i++) particle(groundAt(p.x + rand(60), p.z + rand(60)).add(V(0, 0.5, 0)), 0x9a8a70, V(rand(1), 1.5, rand(1)), 2.5);
+      for (const o of creatures()) if (flatDist(o.position, p) < 80 && Math.random() < 0.08) launch(o, V(rand(1.5), 3 + Math.random() * 3, rand(1.5)));
+      for (const s of near(solids, p, 60)) if (s.userData.dims && Math.random() < 0.025) (Math.random() < 0.3 ? collapse : hitBuilding)(s);
+    }
+    return a < 7;
+  });
+  for (const h of near(humans, p, 80)) if (!h.userData.role) doAct(h, h.userData.p.brave > 0.6 ? "stumble" : "cower", 3, { bubble: pick(["EARTHQUAKE!", "The ground is moving!", "Hold on to something!"]) });
+  witness(p, 100, { what: "lived through a huge earthquake", feel: -0.35, scary: true, say: "That earthquake shook my whole house!" });
+}
+
+function bomb(p) {
+  boom(p.clone().add(V(0, 1, 0)), 3);
+  godFlash = 1.2;
+  blast(p, 15, 30, 0.7);
+  near(solids, p, 7).forEach(s => s.userData.dims && collapse(s));
+  near(trees, p, 7).forEach(t => { if (!bodyOf(t)) launch(t, t.position.clone().sub(p).setY(0).setLength(8).add(V(0, 9, 0)), { keepTilt: true, spin: V(rand(2), 0, rand(2)), bounce: 0.2 }); });
+  witness(p, 70, { what: "heard a giant explosion", feel: -0.3, scary: true, fear: "loud noises", say: "That BOOM nearly knocked my socks off!" });
+}
+
+// A volcano rises out of the ground and spits out glowing lava rocks
+function volcano(p) {
+  if (standHeight(p.x, p.z) < 1) return say("🌋 Volcanoes need dry land.");
+  const cone = new THREE.Mesh(new THREE.ConeGeometry(7, 9, 20, 1, true), ROCK_MAT);
+  const glow = glowSprite(6);
+  glow.material.color.setHex(0xff5511);
+  glow.position.y = 4.6;
+  cone.add(glow);
+  cone.position.copy(p).add(V(0, -9, 0));
+  addBent(cone);
+  let a = 0, spit = 0;
+  if (camera.position.distanceTo(p) < 150) sfx.roar();
+  fx(dt => {
+    a += dt;
+    if (a < 3) { cone.position.y = p.y - 9 + (a / 3) * 13.5; flash = Math.max(flash, 0.15); return true; }
+    if (!cone.userData.r) solidify(cone, 6); // now you bump into it
+    if ((spit -= dt) < 0 && a < 22) {
+      spit = 0.25;
+      const r = new THREE.Mesh(new THREE.DodecahedronGeometry(0.3 + Math.random() * 0.4, 0), LAVA_MAT);
+      r.position.copy(cone.position).add(V(0, 4.8, 0));
+      addBent(r);
+      things.push(r);
+      launch(r, V(rand(9), 18 + Math.random() * 10, rand(9)), { heavy: true, keepTilt: true, bounce: 0.2, sinks: true, onRest: () => {
+        if (Math.random() < 0.3) near(trees, r.position, 3).forEach(burnTree);
+        after(6, () => { land.remove(r); drop(things, r); });
+      } });
+      boom(cone.position.clone().add(V(0, 5, 0)), 0.4);
+    }
+    if (Math.random() < dt * 10) particle(cone.position.clone().add(V(rand(1), 5, rand(1))), 0x444444, V(rand(1), 3, rand(1)), 4);
+    glow.scale.setScalar(5 + Math.random() * 2);
+    if (a < 22) return true;
+    glow.material.opacity = 0.4;
+    return false;
+  });
+  witness(p, 80, { what: "watched a volcano rise out of the ground", feel: -0.3, scary: true, say: "A VOLCANO just popped out of the ground!" });
+}
+
+function boulder(p) {
+  const r = 2 + Math.random(), rock = new THREE.Mesh(new THREE.DodecahedronGeometry(r, 1), ROCK_MAT);
+  rock.position.copy(p).add(V(0, 30, 0));
+  addBent(rock);
+  things.push(rock);
+  const dir = V(Math.sin(yaw), 0, Math.cos(yaw)).multiplyScalar(-10); // rolls away from you
+  launch(rock, dir, { heavy: true, roll: true, keepTilt: true, r, lift: r * 0.8, bounce: 0.3, sinks: true });
+  witness(p, 40, { what: "dodged a giant rolling boulder", feel: -0.15, scary: true, say: "A boulder almost flattened me!" });
+}
+
+function wind(p) {
+  const dir = V(Math.sin(yaw), 0, Math.cos(yaw)).multiplyScalar(-1); // blows the way you're looking
+  if (camera.position.distanceTo(p) < 120) noise(2, 0.15, 900);
+  for (let i = 0; i < 40; i++) particle(p.clone().add(V(rand(15), 1 + Math.random() * 6, rand(15))), 0xffffff, dir.clone().multiplyScalar(15 + Math.random() * 8), 1.5);
+  for (const o of creatures()) {
+    const d = flatDist(o.position, p);
+    if (d < 25) launch(o, dir.clone().multiplyScalar(16 * (1 - d / 30)).add(V(0, 5, 0)));
+  }
+  witness(p, 40, { what: "got blown around by a magic wind", feel: -0.05, scary: true, say: "The wind blew me right off my feet!" });
+}
+
+function floatUp(p) {
+  for (const o of creatures()) if (flatDist(o.position, p) < 12) {
+    const b = launch(o, V(rand(1), 2, rand(1)));
+    if (b) { b.float = 4 + Math.random() * 2; b.spin.multiplyScalar(0.3); }
+  }
+  for (let i = 0; i < 30; i++) particle(p.clone().add(V(rand(10), 0.5, rand(10))), 0xccaaff, V(0, 2 + Math.random() * 2, 0), 2, true);
+  for (const h of near(humans, p, 12)) after(0.5, () => sayBubble(h, pick(["I'm floating!", "Whoa, no gravity!", "Look, I'm a balloon!", "Get me down!"])));
+  witness(p, 30, { what: "floated in the air like a balloon", feel: 0.15, miracle: true, say: "I FLOATED! Like a cloud!" });
+}
+
+function freeze(p) {
+  sfx.clink();
+  for (const o of creatures()) {
+    if (flatDist(o.position, p) > 7 || bodyOf(o)) continue;
+    const s = o.userData.size || 1, ice = new THREE.Mesh(new THREE.BoxGeometry(1.4 * s, 2.3 * s, 1.4 * s), ICE_MAT);
+    ice.position.copy(o.position).add(V(0, 1.1 * s, 0));
+    ice.rotation.y = Math.random();
+    addBent(ice);
+    const u = o.userData;
+    if (humans.includes(o)) { u.act = null; doAct(o, "cower", 8, { tag: "frozen" }); remember(o, "got frozen in a block of ice", -0.2, "I was frozen solid! Like an ice cube!"); }
+    else u.wait = 8;
+    after(8, () => {
+      land.remove(ice);
+      sfx.clink();
+      for (let i = 0; i < 10; i++) particle(ice.position.clone(), 0xddf4ff, V(rand(3), 2 + Math.random() * 3, rand(3)), 0.8, true);
+      if (humans.includes(o)) doAct(o, "shiver", 3, { bubble: pick(["Brrr! 🥶", "So... c-c-cold!", "My toes are ice cubes!"]) });
+    });
+  }
+  for (let i = 0; i < 25; i++) particle(p.clone().add(V(rand(6), 1, rand(6))), 0xe0f6ff, V(rand(1), 1 + Math.random(), rand(1)), 1.5, true);
+}
+
+function bless(p) {
+  sfx.chime();
+  for (let i = 0; i < 60; i++) particle(p.clone().add(V(rand(12), 0.5, rand(12))), pick([0xffe066, 0xffffff, 0xffcc33]), V(rand(0.5), 2 + Math.random() * 3, rand(0.5)), 2.5, true);
+  for (const h of near(humans, p, 15)) {
+    const u = h.userData;
+    Object.assign(u, { hunger: 0, tired: 0, lonely: 0, bored: 0 });
+    if (u.mind) { u.mind.mood = 1; u.mind.faith = clamp01(u.mind.faith + 0.2); }
+  }
+  for (const t of near(trees, p, 15)) t.userData.burning = false;
+  witness(p, 18, { what: "was blessed by the Sky Spirit", feel: 0.5, miracle: true, cheers: ["I feel AMAZING!", "I'm not hungry anymore!", "Thank you, Sky Spirit!"], say: "I got blessed! I feel brand new!" });
+}
+
+function gold(p) {
+  sfx.clink();
+  const coins = [];
+  for (let i = 0; i < 16; i++) {
+    const c = new THREE.Mesh(COIN_GEO, GOLD_MAT);
+    c.position.copy(p).add(V(rand(1), 12, rand(1)));
+    addBent(c);
+    things.push(c);
+    coins.push(c);
+    launch(c, V(rand(5), 2 + Math.random() * 4, rand(5)), { bounce: 0.5, lift: 0.05, sinks: true, onBounce: () => tone(2500 + Math.random() * 800, 0.05, "sine", 0.03) });
+  }
+  const takeCoin = (h, c) => {
+    if (!c.parent) return doAct(h, "scratch", 2, { bubble: pick(["Aww, someone got it first!", "Hey! That was mine!"]) });
+    land.remove(c); drop(things, c);
+    tone(1800, 0.1, "square", 0.03, 2600);
+    remember(h, "found gold from the sky", 0.3, "I found GOLD! It fell from the sky!");
+    doAct(h, "cheer", 3, { bubble: pick(["I'm rich!", "Gold! Gold!", "Shiny!", "Mine, all mine!"]) });
+  };
+  after(1.5, () => {
+    for (const h of near(humans, p, 60)) {
+      const u = h.userData;
+      if (u.role || u.flying || u.act?.tag) continue;
+      if (u.p.lazy > 0.8 || (u.p.brave < 0.25 && Math.random() < 0.6)) { doAct(h, "look", 3, { face: p, bubble: pick(["Is it safe?", "Too far to walk.", "Gold? Meh."]) }); continue; }
+      const c = pick(coins.filter(c => c.parent));
+      if (c) doAct(h, "forage", 1.5, { to: c.position.clone(), run: true, bubble: "Gold!!", next: () => takeCoin(h, c) });
+    }
+  });
+  after(45, () => coins.forEach(c => { if (c.parent) { land.remove(c); drop(things, c); } }));
+}
+
+function party(p) {
+  sfx.fanfare();
+  let a = 0;
+  fx(dt => {
+    a += dt;
+    for (let i = 0; i < 3; i++) particle(p.clone().add(V(rand(10), 8 + Math.random() * 4, rand(10))), pick([0xff4466, 0x44ccff, 0xffdd33, 0x66ff66, 0xcc66ff]), V(rand(2), -1, rand(2)), 3, true);
+    return a < 10;
+  });
+  for (const h of near(humans, p, 30)) {
+    const u = h.userData;
+    if (u.role || u.flying) continue;
+    if (u.p.brave < 0.25 && u.p.social < 0.4) doAct(h, "sit", 8, { bubble: pick(["I don't really dance...", "Too many people."]) });
+    else doAct(h, "dance", 8 + Math.random() * 4, { to: nearSpot(p, 8), bubble: pick(["PARTY!", "🎉 Woo-hoo!", "This is my song!", "Dance off!", "Let's gooo!"]) });
+  }
+  witness(p, 30, { what: "danced at a magic party", feel: 0.35, miracle: true, cheers: ["Best party ever!"], say: "That party was SO fun!" });
+}
+
+function rainbow(p) {
+  const g = new THREE.Group();
+  [0xff3b3b, 0xff9a2e, 0xffe83a, 0x4ed84e, 0x3aa0ff, 0x4b4bd8, 0x9b4bd8].forEach((c, i) => {
+    const m = new THREE.Mesh(new THREE.TorusGeometry(40 - i * 1.2, 0.6, 6, 64, Math.PI), new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: 0, fog: false, depthWrite: false }));
+    g.add(m);
+  });
+  g.position.copy(p);
+  g.rotation.y = yaw;
+  addBent(g);
+  let a = 0;
+  fx(dt => { a += dt; const o = Math.min(1, a / 2, (25 - a) / 3) * 0.5; g.children.forEach(m => m.material.opacity = o); if (a < 25) return true; land.remove(g); return false; });
+  witness(p, 120, { what: "saw a beautiful rainbow", feel: 0.3, miracle: true, cheers: ["A rainbow!", "So pretty!", "Make a wish!"], say: "Did you see that rainbow? So many colors!" });
+}
+
+function frogRain(p) {
+  for (let i = 0; i < 30; i++) after(i * 0.08, () => {
+    const f = new THREE.Group();
+    const body = new THREE.Mesh(FROG_GEO, FROG_MAT);
+    body.scale.set(1, 0.65, 1.2);
+    f.add(body);
+    for (const s of [-1, 1]) { const e = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), whiteMat); e.position.set(s * 0.1, 0.13, 0.15); f.add(e); }
+    f.position.copy(p).add(V(rand(10), 20 + Math.random() * 6, rand(10)));
+    addBent(f);
+    things.push(f);
+    frogs.push({ f, die: landTime + 30 + Math.random() * 10, hop: 1 });
+    launch(f, V(0, -5, 0), { bounce: 0.3, lift: 0.1, sinks: true });
+  });
+  for (const h of near(humans, p, 30)) after(1, () => sayBubble(h, pick(["It's raining FROGS!", "Ribbit?!", "Why frogs?!", "A frog landed on my head!"])));
+  witness(p, 40, { what: "saw frogs fall from the sky", feel: 0, scary: false, cheers: ["Frogs!", "So many frogs!"], say: "FROGS fell from the sky! Hundreds of them!" });
+}
+function updateFrogs(dt) {
+  for (let i = frogs.length - 1; i >= 0; i--) {
+    const fr = frogs[i], f = fr.f;
+    if (!f.parent) { frogs.splice(i, 1); continue; }
+    if (landTime > fr.die) { puff(f.position.clone()); land.remove(f); drop(things, f); frogs.splice(i, 1); continue; }
+    if (!bodyOf(f) && (fr.hop -= dt) < 0) {
+      fr.hop = 0.8 + Math.random() * 1.5;
+      f.rotation.y = Math.random() * 7;
+      launch(f, V(Math.sin(f.rotation.y) * 2.5, 5, Math.cos(f.rotation.y) * 2.5), { bounce: 0, lift: 0.1, sinks: true, spin: V(0, 0, 0) });
+      if (Math.random() < 0.15 && camera.position.distanceTo(f.position) < 25) tone(300, 0.12, "square", 0.02, 180);
+    }
+  }
+}
+
+function makePerson(p) {
+  if (standHeight(p.x, p.z) < 1) return say("👶 People need dry land to stand on.");
+  addHuman(p.clone());
+  const h = humans[humans.length - 1];
+  for (let i = 0; i < 30; i++) particle(p.clone().add(V(rand(0.6), Math.random() * 2, rand(0.6))), 0xfff3b0, V(rand(1), 1 + Math.random(), rand(1)), 1.2, true);
+  sfx.chime();
+  remember(h, "was created by the Sky Spirit", 0.4, "I was made by the Sky Spirit, you know.");
+  h.userData.mind.faith = 1;
+  after(0.3, () => doAct(h, "wave", 3, { bubble: pick(["Hello, world!", "Where am I?", "I exist!", "Hi everyone! I'm " + h.userData.name + "!"]) }));
+}
+function makeAnimal(p) {
+  if (standHeight(p.x, p.z) < 1) return say("🐑 Animals need dry land to stand on.");
+  const names = Object.keys(BEASTS), n = pick(names);
+  addBeast(n, BEASTS[n], beasts, p.clone());
+  for (let i = 0; i < 20; i++) particle(p.clone().add(V(rand(1), Math.random() * 2, rand(1))), 0xd0ffb0, V(rand(1), 1 + Math.random(), rand(1)), 1.2, true);
+  sfx.chime();
+  say("🐾 A " + n + " appears!");
+}
+function forest(p) {
+  for (let i = 0; i < 8; i++) after(i * 0.2, () => growTree(groundAt(p.x + rand(10), p.z + rand(10))));
+  for (let i = 0; i < 30; i++) particle(p.clone().add(V(rand(10), 0.5, rand(10))), 0x88ff66, V(0, 2, 0), 1.5, true);
+  witness(p, 25, { what: "watched a forest grow in seconds", feel: 0.2, miracle: true, cheers: ["Trees! Out of nowhere!", "The forest is alive!"], say: "A whole forest just grew in a few seconds!" });
+}
+function inspire(h) {
+  const u = h.userData, bulb = glowSprite(1.2);
+  bulb.material.color.setHex(0xffee66);
+  bulb.position.y = 3.6;
+  h.add(bulb);
+  after(4, () => h.remove(bulb));
+  u.p.curious = clamp01(u.p.curious + 0.2);
+  smarts = Math.min(1, smarts + 0.01);
+  sfx.chime();
+  remember(h, "had a brilliant idea", 0.3, "I just had the BEST idea ever!");
+  u.act = null;
+  doAct(h, "scratch", 1.5, { bubble: "💡!", next: () => doAct(h, "knap", 5, { bubble: pick(["What if we put wheels on EVERYTHING?", "I'll invent a flying machine!", "Soup... but COLD!", "A spoon AND a fork in one!", "What if houses could float?", "Shoes for horses! Wait..."]) }) });
+}
+function teleport(o) {
+  puff(o.position.clone());
+  const to = dryspot();
+  o.position.copy(to);
+  const b = bodyOf(o);
+  if (b) b.p.copy(to);
+  puff(to.clone());
+  sfx.poof();
+  if (humans.includes(o)) {
+    const u = o.userData;
+    u.act = null;
+    remember(o, "got teleported across the island", -0.1, "One second I was home, the next I was HERE!");
+    doAct(o, "look", 3, { bubble: pick(["Wh-where am I?!", "How did I get here?", "Huh?!"]) });
+  }
+}
+
+// The list of powers, in the order of the buttons
+const POWERS = [
+  { id: "inspect", icon: "🔍", name: "Inspect", tip: "Click a person to see their mind: personality, mood, memories, friends", target: true },
+  { id: "grab", icon: "✋", name: "Grab & throw", tip: "Drag a person, animal or thing, and let go to throw it" },
+  { id: "lightning", icon: "⚡", name: "Lightning", tip: "Strike the ground with lightning", use: lightning },
+  { id: "fire", icon: "🔥", name: "Fire", tip: "Start a fire that spreads to trees", use: p => ignite(p) },
+  { id: "rain", icon: "🌧️", name: "Rain", tip: "A rain cloud: puts out fires and grows trees", use: rain },
+  { id: "meteor", icon: "☄️", name: "Meteor", tip: "Drop a burning meteor", use: meteor },
+  { id: "tornado", icon: "🌪️", name: "Tornado", tip: "A tornado that throws everything around", use: tornado },
+  { id: "quake", icon: "〰️", name: "Earthquake", tip: "Shake the ground", use: earthquake },
+  { id: "bomb", icon: "💥", name: "Explosion", tip: "A big boom that blasts things away", use: bomb },
+  { id: "volcano", icon: "🌋", name: "Volcano", tip: "Raise a volcano that spits lava rocks", use: volcano },
+  { id: "boulder", icon: "🪨", name: "Boulder", tip: "Drop a giant rolling boulder", use: boulder },
+  { id: "wind", icon: "💨", name: "Wind", tip: "A gust of wind, blowing the way you look", use: wind },
+  { id: "float", icon: "🎈", name: "Anti-gravity", tip: "Everything nearby floats up, then falls", use: floatUp },
+  { id: "freeze", icon: "❄️", name: "Freeze", tip: "Freeze people and animals in ice", use: freeze },
+  { id: "bless", icon: "✨", name: "Bless", tip: "Heal and cheer up everyone nearby", use: bless },
+  { id: "gold", icon: "💰", name: "Gold", tip: "Drop gold coins and watch people run for them", use: gold },
+  { id: "party", icon: "🎉", name: "Party", tip: "Confetti and music: everybody dance!", use: party },
+  { id: "rainbow", icon: "🌈", name: "Rainbow", tip: "Paint a rainbow in the sky", use: rainbow },
+  { id: "frogs", icon: "🐸", name: "Frog rain", tip: "It's raining frogs!", use: frogRain },
+  { id: "forest", icon: "🌳", name: "Forest", tip: "Grow trees instantly", use: forest },
+  { id: "person", icon: "👶", name: "Create person", tip: "Make a new person with their own personality", use: makePerson },
+  { id: "animal", icon: "🐑", name: "Create animal", tip: "Make a new animal", use: makeAnimal },
+  { id: "inspire", icon: "💡", name: "Inspire", tip: "Click a person to give them a brilliant idea", target: true, useOn: inspire, humansOnly: true },
+  { id: "teleport", icon: "🌀", name: "Teleport", tip: "Click a person or animal to send them somewhere else", target: true, useOn: teleport },
+  { id: "time", icon: "🌓", name: "Day / night", tip: "Skip half a day", now: () => { dayTime += DAY_SECONDS / 2; say(sunHeight > 0 ? "🌙 Night falls." : "☀️ Morning comes."); } }
+];
+
+// ----- The power bar, the mind card, and clicking on the world -----
+const godBar = document.createElement("div");
+godBar.id = "god";
+godBar.innerHTML = POWERS.map(pw => `<button data-id="${pw.id}" title="${pw.name}: ${pw.tip}">${pw.icon}</button>`).join("") +
+  `<button data-id="gfx" title="Realistic graphics on/off (shadows, reflections, sky)">🌗</button>`;
+document.body.appendChild(godBar);
+const godName = document.createElement("div");
+godName.id = "godname";
+godBar.prepend(godName); // the name of the chosen power, on its own row above the buttons
+const card = document.createElement("div");
+card.id = "card";
+document.body.appendChild(card);
+const godCss = document.createElement("style");
+godCss.textContent = `
+  #god { position: absolute; bottom: 34px; left: 50%; transform: translateX(-50%); display: none; flex-wrap: wrap; justify-content: center;
+         gap: 3px; max-width: 96vw; background: rgba(0,0,0,0.45); padding: 5px; border-radius: 12px; }
+  #god button { margin: 0; padding: 4px 6px; font-size: 20px; border-radius: 8px; border: 2px solid transparent; background: rgba(255,255,255,0.15); color: #fff; }
+  #god button.on { border-color: #ffd34d; background: rgba(255,211,77,0.35); }
+  #godname { flex-basis: 100%; text-align: center; font-size: 14px; text-shadow: 0 1px 3px #000; user-select: none; }
+  #card { position: absolute; right: 10px; top: 90px; width: 300px; max-height: 66vh; overflow: auto; display: none; font-size: 13px; line-height: 1.45;
+          background: rgba(12,16,30,0.88); border: 1px solid #456; border-radius: 12px; padding: 10px 12px; }
+  #card h3 { margin: 0 0 4px; font-size: 17px; } #card .x { float: right; cursor: pointer; font-size: 18px; }
+  #card .row { display: flex; align-items: center; gap: 6px; } #card .row b { width: 62px; font-weight: normal; opacity: 0.8; }
+  #card .bar { flex: 1; height: 8px; background: #333; border-radius: 4px; overflow: hidden; } #card .bar i { display: block; height: 100%; }
+  #card .sec { margin-top: 7px; font-weight: bold; color: #ffd34d; } #card .did { background: rgba(160,100,255,0.15); border-radius: 8px; padding: 6px; margin-top: 7px; }
+  #card ul { margin: 2px 0; padding-left: 18px; }`;
+document.head.appendChild(godCss);
+let power = POWERS[0], inspected = null, nextCard = 0;
+function setPower(pw) {
+  power = pw;
+  godBar.querySelectorAll("button").forEach(b => b.classList.toggle("on", b.dataset.id === pw.id));
+  godName.textContent = pw.icon + " " + pw.name + ": " + pw.tip;
+}
+godBar.querySelectorAll("button").forEach(b => b.onclick = () => {
+  b.blur();
+  if (b.dataset.id === "gfx") {
+    realistic = !realistic;
+    land.environment = realistic && envRT ? envRT.texture : null;
+    return say(realistic ? "🌗 Realistic graphics ON: shadows, reflections, sky" : "🌗 Realistic graphics OFF (faster)");
+  }
+  const pw = POWERS.find(x => x.id === b.dataset.id);
+  if (pw.now) return pw.now();
+  setPower(pw);
+});
+setPower(POWERS[0]);
+
+const godRay = new THREE.Raycaster(), mouseNDC = new THREE.Vector2();
+let godDown = false, godMoved = 0, grabbed = null, grabDist = 10, grabLast = null, grabVel = V(0, 0, 0), grabT = 0;
+function aimAt(e) { mouseNDC.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1); godRay.setFromCamera(mouseNDC, camera); }
+// The world is drawn bent into a ball, so faraway things look lower than they are: d²/2R lower
+const bentDrop = o => { const d = flatDist(o, camera.position); return d * d / (2 * PLANET_BEND); };
+function pickGround() {
+  const o = godRay.ray.origin, d = godRay.ray.direction, p = V(0, 0, 0);
+  for (let s = 0.5; s < 500; s += s < 30 ? 0.5 : s < 100 ? 1 : 3) {
+    p.copy(o).addScaledVector(d, s);
+    const g = Math.max(standHeight(p.x, p.z), 0);
+    if (p.y < g - bentDrop(p)) return V(p.x, g, p.z);
+  }
+  return null;
+}
+function pickCreature(list = creatures()) {
+  let best = null, score = 1e9;
+  for (const o of list) {
+    const s = o.userData.size || (dinos.includes(o) ? 4 : 1), vp = o.position.clone().add(V(0, s * 0.9 - bentDrop(o.position), 0));
+    const dc = vp.distanceTo(godRay.ray.origin);
+    if (dc > 200) continue;
+    const dr = godRay.ray.distanceToPoint(vp);
+    if (dr < 0.8 + s * 0.6 && dr + dc * 0.01 < score) { score = dr + dc * 0.01; best = o; }
+  }
+  return best;
+}
+renderer.domElement.addEventListener("mousedown", e => {
+  if (!onLand) return;
+  godDown = true; godMoved = 0;
+  if (power.id === "grab") {
+    aimAt(e);
+    const o = pickCreature();
+    if (o) {
+      const b = launch(o, V(0, 0, 0));
+      if (!b) return;
+      dragging = false;                                  // don't turn the camera while holding something
+      grabbed = b; b.held = true;
+      grabDist = Math.max(4, Math.min(40, o.position.distanceTo(camera.position)));
+      grabLast = null;
+      if (b.human) sayBubble(o, flungLine(o));
+    }
+  }
+});
+addEventListener("mousemove", e => {
+  if (!godDown) return;
+  godMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
+  if (!grabbed) return;
+  aimAt(e);
+  const to = godRay.ray.origin.clone().addScaledVector(godRay.ray.direction, grabDist);
+  to.y = Math.max(to.y + bentDrop(to), standHeight(to.x, to.z) + 0.5);
+  const now = performance.now() / 1000;
+  if (grabLast) grabVel.lerp(to.clone().sub(grabLast).divideScalar(Math.max(0.008, now - grabT)), 0.5);
+  grabLast = to.clone(); grabT = now;
+  grabbed.p.copy(to);
+  grabbed.o.position.copy(to);
+});
+addEventListener("mouseup", e => {
+  if (grabbed) {
+    grabbed.held = false;
+    grabbed.v.copy(performance.now() / 1000 - grabT < 0.15 ? grabVel : V(0, 0, 0)).clampLength(0, 45); // a fast flick throws hard
+    if (grabbed.human) remember(grabbed.o, "got picked up and thrown by a giant invisible hand", -0.2, "A giant hand picked me up and THREW me!");
+    grabbed = null;
+  } else if (godDown && godMoved < 5 && onLand) {
+    aimAt(e);
+    usePower();
+  }
+  godDown = false;
+});
+function usePower() {
+  if (power.target || power.useOn) {
+    const o = pickCreature(power.humansOnly || power.id === "inspect" ? humans.filter(h => h.parent && h.visible) : creatures());
+    if (!o) return power.id === "inspect" ? closeCard() : say(power.icon + " Click right on someone.");
+    if (power.id === "inspect") return openCard(o);
+    if (!power.humansOnly || humans.includes(o)) power.useOn(o);
+    return;
+  }
+  const p = pickGround();
+  if (!p || !power.use) return;
+  power.use(p);
+}
+
+// The mind card: everything one person thinks and feels
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.7, 0.9, 32), new THREE.MeshBasicMaterial({ color: 0xffd34d, transparent: true, opacity: 0.9, depthWrite: false, side: THREE.DoubleSide }));
+ring.rotation.x = -Math.PI / 2;
+ring.visible = false;
+addBent(ring);
+function openCard(o) { inspected = o; card.style.display = "block"; nextCard = 0; ring.visible = true; sfx.chirp(); }
+function closeCard() { inspected = null; card.style.display = "none"; ring.visible = false; }
+card.addEventListener("click", e => { if (e.target.classList.contains("x")) closeCard(); });
+const bar = (v, c) => `<span class="bar"><i style="width:${Math.round(clamp01(v) * 100)}%;background:${c}"></i></span>`;
+const moodFace = m => m > 0.8 ? "😄 Very happy" : m > 0.6 ? "🙂 Happy" : m > 0.4 ? "😐 Okay" : m > 0.2 ? "😟 Sad" : "😢 Miserable";
+const DOING = { walk: "walking", run: "running", sit: "sitting", sleep: "sleeping", eat: "eating", talk: "chatting", dance: "dancing", mine: "working",
+  hammer: "working", forage: "searching the ground", cheer: "cheering", bow: "praying", cower: "hiding", look: "looking around", stare: "staring into space",
+  idle: "standing around", startle: "flying through the air!", scratch: "thinking", knap: "making something", stretch: "stretching", shiver: "shivering", ride: "riding", drive: "driving" };
+function cardHTML(o) {
+  const u = o.userData;
+  if (!humans.includes(o)) return `<span class="x">✕</span><h3>🐾 ${u.name || "Creature"}</h3>An animal. Animals don't have names, but they do have feelings!<br><i>Try the ✋ power to throw it, or 🌀 to teleport it.</i>`;
+  const m = u.mind, a = u.act, front = u.alters ? u.alters[u.front] : null;
+  const doing = !a ? "deciding what to do" : a.moving ? (a.run ? "running" : "walking") + " somewhere" : DOING[a.pose] || a.pose;
+  let html = `<span class="x">✕</span><h3>${front ? "🎭 " + front.name : u.name} <span style="font-size:13px;opacity:.8">the ${u.kind}</span></h3>`;
+  html += `<div>${moodFace(m ? m.mood : 0.5)} · ${h2(u)} · Now: ${doing}</div>`;
+  if (u.lastSaid) html += `<div><i>Last said: "${u.lastSaid}"</i></div>`;
+  html += `<div class="sec">Personality</div>`;
+  for (const k of TRAITS) html += `<div class="row"><b>${k[0].toUpperCase() + k.slice(1)}</b>${bar(u.p[k], TRAIT_COLORS[k])}</div>`;
+  html += `<div class="sec">Needs</div>`;
+  for (const [k, c] of [["hunger", "#f95"], ["tired", "#88f"], ["lonely", "#f8c"], ["bored", "#ccc"]]) html += `<div class="row"><b>${k[0].toUpperCase() + k.slice(1)}</b>${bar(u[k], c)}</div>`;
+  if (m) {
+    html += `<div class="row"><b>Faith</b>${bar(m.faith, "#ffd34d")}</div>`;
+    html += `<div class="sec">About</div>Quirk: ${m.quirk.text}<br>Loves: ${m.likes} · Afraid of: ${m.fear}<br>Dream: to ${m.goal}`;
+    const friends = [...m.bonds].filter(([o2, v]) => v > 0.15 && o2.parent).sort((x, y) => y[1] - x[1]).slice(0, 3).map(([o2]) => o2.userData.name);
+    const rivals = [...m.bonds].filter(([o2, v]) => v < -0.15 && o2.parent).sort((x, y) => x[1] - y[1]).slice(0, 3).map(([o2]) => o2.userData.name);
+    if (friends.length || rivals.length) html += `<br>${friends.length ? "Friends: " + friends.join(", ") : ""}${friends.length && rivals.length ? " · " : ""}${rivals.length ? "Doesn't like: " + rivals.join(", ") : ""}`;
+    if (m.memories.length) html += `<div class="sec">Memories</div><ul>${m.memories.slice().reverse().slice(0, 6).map(x => `<li>Day ${x.day}: ${x.text} ${x.feel > 0.1 ? "😊" : x.feel < -0.1 ? "😨" : ""}</li>`).join("")}</ul>`;
+  }
+  if (u.alters) {
+    html += `<div class="did"><b>🎭 Dissociative Identity Disorder</b><br>${u.name} has DID, which used to be called Multiple Personality Disorder. ` +
+      `Several identities ("alters") share one body. Each has their own name, personality and voice. Scary moments can make them switch.<ul>` +
+      u.alters.map((x, i) => `<li>${i === u.front ? "<b>▶ " : ""}${x.name} (${x.role}, ${x.kind})${i === u.front ? "</b>" : ""}</li>`).join("") + `</ul></div>`;
+  }
+  return html;
+}
+const h2 = u => u.role ? "Job: " + u.role : u.dressed ? "Townsperson" : "Villager";
+
+// ----- Runs every game step, after everyone has moved -----
+function updateGod(dt) {
+  updatePhysics(dt);
+  updateMinds(dt);
+  updateFrogs(dt);
+  for (let i = things.length - 1; i >= 0; i--) if (!things[i].parent) things.splice(i, 1);
+  godFlash = Math.max(0, godFlash - dt * 6);
+}
+const plainUpdateHumanAge = updateHumanAge;
+updateHumanAge = (dt, t) => { plainUpdateHumanAge(dt, t); updateGod(dt); };
+
+// ----- Runs every frame, even while paused -----
+let playerVY = 0;
+function godFrame() {
+  const show = onLand ? "flex" : "none";
+  if (godBar.style.display !== show) { godBar.style.display = show; if (!onLand) closeCard(); }
+  if (inspected) {
+    if (!inspected.parent) return closeCard();
+    ring.position.copy(inspected.position).add(V(0, 0.08, 0));
+    if (performance.now() > nextCard) { card.innerHTML = cardHTML(inspected); nextCard = performance.now() + 400; }
+  }
+}
+addEventListener("keydown", e => {
+  if (e.code === "Space" && onLand) {
+    e.preventDefault();
+    if (camera.position.y <= standHeight(camera.position.x, camera.position.z) + 1.75) playerVY = 10; // jump!
+  }
+  if (e.code === "Escape") closeCard();
+});
+
 // ---------- Game loop ----------
 const clock = new THREE.Clock();
 const forward = new THREE.Vector3(), right = new THREE.Vector3();
@@ -5968,6 +7183,7 @@ function simulate(dt, t) {
 function animate() {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
   updateSound(dt);
+  godFrame();
 
   // Flying
   camera.rotation.set(pitch + rand(flash * 0.02), yaw + rand(flash * 0.02), 0); // shakes on impacts
@@ -6035,18 +7251,21 @@ function animate() {
   } else if (onLand) {
     // Gravity: you fall to the ground unless you hold E to fly up
     const ground = standHeight(camera.position.x, camera.position.z) + 1.7; // eye height (on stone floors too)
-    if (!keys.KeyE && ground > -1) camera.position.y -= 20 * dt; // over the sea you hover, so you can travel to other islands (Q dives in)
-    camera.position.y = Math.max(camera.position.y, ground);
+    // Real gravity: you speed up as you fall (Space jumps). Over the sea you hover, so you can travel to other islands (Q dives in)
+    if (!keys.KeyE && ground > -1) { playerVY = Math.max(playerVY - 30 * dt, -40); camera.position.y += playerVY * dt; } else playerVY = 0;
+    if (camera.position.y <= ground) { camera.position.y = ground; playerVY = Math.max(playerVY, 0); }
     if (ground < -1 && camera.position.y < 0.5) enterOcean(); // fell into the sea (hold E to fly over it to other islands)
     for (const a of ["x", "z"]) if (Math.abs(camera.position[a]) > PLANET_L / 2) camera.position[a] -= Math.sign(camera.position[a]) * PLANET_L; // all the way around the planet
     sea.position.x = camera.position.x; sea.position.z = camera.position.z;
     if (t > nextBend) { bendLand(); nextBend = t + 0.5; }
     for (const s of solids) if (s.userData.inside) s.userData.inside.visible = flatDist(camera.position, s.position) < 40; // only draw furniture near you
     if (camera.position.y > 80) backToSpace();
+    beforeLandRender(t);        // sky, sun shadows, reflections, waves
     BEND_R.value = PLANET_BEND; // bend the land into a ball, only while drawing the land
     syncBend();
     renderer.render(land, camera);
     BEND_R.value = 0;
+    afterLandRender();
   } else {
     if (star && camera.position.length() < 14) {        // too close to the star
       camera.position.setLength(14);
