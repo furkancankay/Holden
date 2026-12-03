@@ -38,6 +38,13 @@ star -> planet -> life -> land animals -> early humans (primitive AI) -> first i
 - Possible lag with 200 people; far humans (>110) are hidden in `updateMetropolis`. Lower the cap in `maxHumans` if needed.
 - Backups in this folder: `index.before-sound.html`, `index.before-execfix.html`, `index.before-metropolis.html`, `index.before-town.html` (safe to delete once the game works).
 
+## Deploy ("commit push deploy")
+1. Commit and push to GitHub: https://github.com/furkancankay/Holden (branch `main`; GitHub Pages rebuilds by itself).
+2. Upload `make-life/index.html` over plain FTP to `/holden/index.html` on mrfrkn.com. Live site: https://mrfrkn.com/holden/
+   Host, port, user, password and remote root are in `~/Desktop/ftp/ftp.env` (never print or commit them):
+   `set -a; . ~/Desktop/ftp/ftp.env; set +a; curl -sS -T make-life/index.html --user "$FTP_USER:$FTP_PASS" "ftp://$FTP_HOST:$FTP_PORT${FTP_REMOTE_ROOT%/}/holden/index.html"`
+3. Verify: `curl -s "https://mrfrkn.com/holden/?v=$RANDOM"` contains the new code.
+
 ## Notes
 - Keep violence non-graphic (puff of smoke).
 - Run a syntax check after big edits.
