@@ -6905,7 +6905,7 @@ const POWERS = [
   { id: "rain", icon: "🌧️", name: "Rain", tip: "A rain cloud: puts out fires and grows trees", use: rain },
   { id: "meteor", icon: "☄️", name: "Meteor", tip: "Drop a burning meteor", use: meteor },
   { id: "tornado", icon: "🌪️", name: "Tornado", tip: "A tornado that throws everything around", use: tornado },
-  { id: "quake", icon: "〰️", name: "Earthquake", tip: "Shake the ground", use: earthquake },
+  { id: "quake", icon: "🏚️", name: "Earthquake", tip: "Shake the ground", use: earthquake },
   { id: "bomb", icon: "💥", name: "Explosion", tip: "A big boom that blasts things away", use: bomb },
   { id: "volcano", icon: "🌋", name: "Volcano", tip: "Raise a volcano that spits lava rocks", use: volcano },
   { id: "boulder", icon: "🪨", name: "Boulder", tip: "Drop a giant rolling boulder", use: boulder },
@@ -6928,8 +6928,8 @@ const POWERS = [
 // ----- The power bar, the mind card, and clicking on the world -----
 const godBar = document.createElement("div");
 godBar.id = "god";
-godBar.innerHTML = POWERS.map(pw => `<button data-id="${pw.id}" title="${pw.name}: ${pw.tip}">${pw.icon}</button>`).join("") +
-  `<button data-id="gfx" title="Realistic graphics on/off (shadows, reflections, sky)">🌗</button>`;
+godBar.innerHTML = POWERS.map(pw => `<button data-id="${pw.id}" title="${pw.name}: ${pw.tip}">${pw.icon}<span>${pw.name}</span></button>`).join("") +
+  `<button data-id="gfx" title="Realistic graphics on/off (shadows, reflections, sky)">🌗<span>Graphics</span></button>`;
 document.body.appendChild(godBar);
 const godName = document.createElement("div");
 godName.id = "godname";
@@ -6941,7 +6941,8 @@ const godCss = document.createElement("style");
 godCss.textContent = `
   #god { position: absolute; bottom: 34px; left: 50%; transform: translateX(-50%); display: none; flex-wrap: wrap; justify-content: center;
          gap: 3px; max-width: 96vw; background: rgba(0,0,0,0.45); padding: 5px; border-radius: 12px; }
-  #god button { margin: 0; padding: 4px 6px; font-size: 20px; border-radius: 8px; border: 2px solid transparent; background: rgba(255,255,255,0.15); color: #fff; }
+  #god button span { display: block; font-size: 10px; line-height: 1.1; margin-top: 2px; white-space: nowrap; } /* the power's name under its icon */
+  #god button { margin: 0; padding: 3px 4px; font-size: 20px; min-width: 52px; border-radius: 8px; border: 2px solid transparent; background: rgba(255,255,255,0.15); color: #fff; }
   #god button.on { border-color: #ffd34d; background: rgba(255,211,77,0.35); }
   #godname { flex-basis: 100%; text-align: center; font-size: 14px; text-shadow: 0 1px 3px #000; user-select: none; }
   #card { position: absolute; right: 10px; top: 90px; width: 300px; max-height: 66vh; overflow: auto; display: none; font-size: 13px; line-height: 1.45;
