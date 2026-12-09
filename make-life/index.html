@@ -2427,11 +2427,11 @@ function think(h) {
   const prey = age.spears && huntOK && closest(h, wild(), b => (age.tribal ? HUNTABLE : PREY).includes(b.userData.name), age.tribal ? 80 : 25);
   const friend = closest(h, humans, o => o !== h && !o.userData.role && o.userData.act?.pose !== "sleep", 25);
   const wildHorse = age.horses && closest(h, horses, o => o.userData.wild && !o.userData.tamer, 90);
-  const horse = age.riding && h.scale.x > 0.7 && closest(h, horses, canBoard, 45);
+  const horse = age.riding && h.scale.x > 0.7 && closest(h, horses, canBoard, 90); // tame horses are popular: people walk a long way to ride one
   const bakery = age.shops && shops.find(s => s.userData.job === "baker" && s.userData.stock > 0 && s.position.distanceTo(h.position) < 60);
   const choices = [
     [wildHorse ? 0.6 + p.brave * 0.6 : 0, () => tame(h, wildHorse)],
-    [horse ? 0.4 + p.playful * 0.5 : 0, () => rideHorse(h, horse)],
+    [horse ? 1.2 + p.playful * 0.6 + (1 - p.lazy) * 0.3 : 0, () => rideHorse(h, horse)],
     [bakery ? u.hunger * 1.2 : 0, () => buyBread(h, bakery)],
     [u.hunger * (prey ? 0.6 + p.brave : 0) * (age.tribal ? 3 : 1), () => hunt(h, prey)],
     [age.pens ? u.hunger * 1.5 : 0, () => tendPen(h)],
@@ -4040,7 +4040,7 @@ function dismount(g) {
   });
   hu.riders = hu.seats.map(() => null);
   hu.firstAt = 0;
-  hu.rest = landTime + 6;
+  hu.rest = landTime + 2; // a short rest, then the next riders can climb on
 }
 // Move toward a spot, turning smoothly. Returns true once it's there.
 function trot(g, to, speed, dt) {
@@ -5477,7 +5477,7 @@ STAGES.push(
   [() => stageAt + 30, "🏙️ The INDUSTRIAL AGE! Houses are rebuilt with red bricks, slate roofs, iron railings and gas street lamps. Every chimney puffs smoke.", industrialHouses],
   [() => stageAt + 40, "🛣️ The first ROADS are built: smooth paved streets with white lines down the middle, looping around the city and out to the factories.", buildRoads],
   [() => stageAt + 5, "🚗 The first CARS! Noisy little machines putt-putt along the new roads, honking at everyone.", startCars, () => !roadQueue.length],
-  [() => stageAt + 60, "🌍 From a single star to factories and the first cars, and a whole world of islands out there. You made life!"]
+  [() => stageAt + 60, "🌍 From a single star to schools, trains and airplanes flying between the islands. You made life!"]
 );
 
 const watching = () => age.crowd && !age.freed; // the crowd at the pyramid, from the capstone until the workers are freed
@@ -7123,6 +7123,792 @@ addEventListener("keydown", e => {
   }
   if (e.code === "Escape") closeCard();
 });
+
+// ============================================================================
+// ---------- Island News: a feed of headlines from what people live through ----------
+// ============================================================================
+let love = 0, fear = 0;               // how the people feel about the Sky Spirit (you): 0 to 100
+const newsEl = document.createElement("div");
+newsEl.id = "news";
+document.body.appendChild(newsEl);
+const newsCss = document.createElement("style");
+newsCss.textContent = `
+  #news { position: absolute; left: 10px; top: 120px; width: 310px; font-size: 13px; pointer-events: none; display: none; text-shadow: 0 1px 2px #000; }
+  #news div { background: rgba(0,0,0,0.45); border-radius: 8px; padding: 3px 8px; margin-bottom: 3px; }
+  #news .top { font-weight: bold; color: #ffd34d; }`;
+document.head.appendChild(newsCss);
+const headlines = [], newsLast = {};
+function news(text, key) {
+  if (key && landTime - (newsLast[key] ?? -1e9) < 8) return; // don't repeat the same kind of story too often
+  if (key) newsLast[key] = landTime;
+  if (headlines[0] === text) return;
+  headlines.unshift(text);
+  if (headlines.length > 5) headlines.pop();
+  drawNews();
+}
+function drawNews() {
+  newsEl.innerHTML = `<div class="top">📰 Island News · ☀️ Love ${Math.round(love)} · 😨 Fear ${Math.round(fear)}</div>` + headlines.map(h => `<div>${h}</div>`).join("");
+}
+drawNews();
+const nameNear = p => { const h = humans.filter(o => o.userData.mind && o.parent).sort((a, b) => flatDist(a.position, p) - flatDist(b.position, p))[0]; return h ? h.userData.name : "someone"; };
+const POWER_NEWS = {
+  lightning: n => `⚡ Lightning strikes right next to ${n}!`, fire: n => `🔥 Fire! ${n} sees flames out of nowhere`,
+  rain: n => `🌧️ A magic rain cloud soaks ${n}`, meteor: n => `☄️ A meteor crashes near ${n}'s home!`,
+  tornado: n => `🌪️ Tornado! ${n} watches cows fly by`, quake: () => `🏚️ Earthquake shakes the whole island!`,
+  bomb: () => `💥 A giant BOOM rattles every window`, volcano: () => `🌋 A volcano pops right out of the ground!`,
+  boulder: n => `🪨 Runaway boulder! ${n} jumps out of the way`, wind: n => `💨 A wild wind blows ${n} off their feet`,
+  float: n => `🎈 ${n} floats up like a balloon!`, freeze: n => `❄️ ${n} frozen solid, thaws out shivering`,
+  bless: n => `✨ ${n} is blessed by the Sky Spirit`, gold: n => `💰 Gold rains from the sky! ${n} runs for it`,
+  party: n => `🎉 Surprise party! Even ${n} is dancing`, rainbow: n => `🌈 A rainbow amazes ${n}`,
+  frogs: n => `🐸 It's raining FROGS. ${n}: "Why?!"`, forest: () => `🌳 A forest grows in seconds`,
+  person: () => `👶 A new person appears out of thin air`, animal: () => `🐾 A new animal wanders in from nowhere`
+};
+const KIND_POWERS = ["rain", "bless", "gold", "party", "rainbow", "forest", "person", "animal", "inspire", "float"];
+const SCARY_POWERS = ["lightning", "fire", "meteor", "tornado", "quake", "bomb", "volcano", "boulder", "wind", "freeze"];
+for (const pw of POWERS) {
+  const feel = () => {
+    if (KIND_POWERS.includes(pw.id)) love = Math.min(100, love + 6);
+    if (SCARY_POWERS.includes(pw.id)) fear = Math.min(100, fear + 8);
+    drawNews();
+  };
+  if (pw.use) { const use = pw.use; pw.use = p => { use(p); feel(); if (POWER_NEWS[pw.id]) news(POWER_NEWS[pw.id](nameNear(p))); }; }
+  if (pw.useOn) {
+    const useOn = pw.useOn;
+    pw.useOn = o => { useOn(o); feel(); const n = o.userData.name || "an animal";
+      news(pw.id === "inspire" ? `💡 ${n} has a brilliant idea!` : `🌀 ${n} vanishes and pops up somewhere else`); };
+  }
+}
+const newsLaunch = launch;
+launch = (o, vel, opt) => {
+  const fresh = !bodyOf(o), b = newsLaunch(o, vel, opt);
+  if (b && fresh && b.human && !b.held) news(`🤸 ${o.userData.name} went flying through the air!`, "flung");
+  return b;
+};
+
+// ============================================================================
+// ---------- Temples and storm shelters ----------
+// ============================================================================
+const temples = [], shelters = [];
+function quietSpot(r) { // a flat spot away from other big buildings
+  const away = [park ? park.c : V(0, 0, 0), ...temples.map(t => t.position), ...shelters.map(s => s.position), ...factories.map(f => f.position)];
+  if (castle) away.push(castle.position);
+  return flatSpot(away, 20, r);
+}
+function riseUp(g, base, depth) { // a building slowly rises out of the ground in a cloud of dust
+  let a = 0;
+  g.position.y = base - depth;
+  sfx.thud();
+  fx(dt => {
+    a += dt;
+    g.position.y = base - depth * Math.max(0, 1 - a / 4);
+    if (Math.random() < dt * 12) particle(g.position.clone().add(V(rand(5), 0.5, rand(5))).setY(base + 0.5), 0x9a8a70, V(rand(1), 1, rand(1)), 2);
+    return a < 4;
+  });
+}
+function buildTemple() {
+  const c = quietSpot(6), base = (c.top ?? c.y) + 0.2, g = new THREE.Group();
+  if (cityHomes.length) clearHouses(c, 9);
+  slab(g, stoneMat, 13, 4, 13, 0, -2, 0);                                 // foundation
+  const floor = new THREE.Mesh(new THREE.CylinderGeometry(6, 6.4, 0.8, 24), marbleMat);
+  floor.position.y = 0.4;
+  g.add(floor);
+  for (let i = 0; i < 10; i++) {                                         // a ring of columns
+    const a = i / 10 * Math.PI * 2, col = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.35, 5, 12), marbleMat);
+    col.position.set(Math.cos(a) * 5, 3.3, Math.sin(a) * 5);
+    g.add(col);
+  }
+  const rim = new THREE.Mesh(new THREE.CylinderGeometry(5.6, 5.6, 0.6, 24), marbleMat);
+  rim.position.y = 6;
+  g.add(rim);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(5.4, 24, 12, 0, Math.PI * 2, 0, Math.PI / 2), GOLD_MAT);
+  dome.position.y = 6.3;
+  g.add(dome);
+  const orb = glowSprite(2.5);                                            // the Sky Spirit's glowing light, floating inside
+  orb.material.color.setHex(0xfff0a0);
+  orb.position.y = 2.6;
+  g.add(orb);
+  g.userData.orb = orb;
+  const label = makeLabel("🏛️ Temple of the Sky Spirit");
+  label.scale.set(8, 1.5, 1);
+  label.position.y = 13.5;
+  g.add(label);
+  g.position.set(c.x, base, c.z);
+  addBent(g);
+  riseUp(g, base, 12);
+  solidify(g, 6.5);
+  platforms.push({ c: g.position, hw: 5.5, hd: 5.5, rot: 0, y: base + 0.8 });
+  temples.push(g);
+  news(`🏛️ The people build a TEMPLE to thank the Sky Spirit!`);
+  say("🏛️ Your kind miracles made the people love you. They built a Temple of the Sky Spirit, and the faithful go there to pray!");
+}
+function buildShelter() {
+  const c = quietSpot(4), base = (c.top ?? c.y), g = new THREE.Group();
+  if (cityHomes.length) clearHouses(c, 6);
+  const dome = new THREE.Mesh(new THREE.SphereGeometry(4, 16, 10, 0, Math.PI * 2, 0, Math.PI / 2), stoneMat);
+  g.add(dome);
+  slab(g, sootMat, 1.6, 2, 0.2, 0, 1, 3.85);                               // a dark doorway
+  const label = makeLabel("🪨 Storm Shelter");
+  label.scale.set(5, 0.95, 1);
+  label.position.y = 6;
+  g.add(label);
+  g.position.set(c.x, base, c.z);
+  addBent(g);
+  riseUp(g, base, 5);
+  solidify(g, 4);
+  shelters.push(g);
+  news(`🪨 Scared of the sky, the people dig a STORM SHELTER`);
+  say("🪨 Your scary powers frightened the people. They built a storm shelter and hide in it when disasters strike!");
+}
+// When something scary happens, people near a shelter run inside to hide
+const plainWitness = witness;
+witness = (p, r, ev) => {
+  plainWitness(p, r, ev);
+  if (!ev.scary || !shelters.length) return;
+  after(1.2, () => {
+    for (const h of humans) {
+      const u = h.userData;
+      if (u.role || u.flying || flatDist(h.position, p) > r || Math.random() < 0.4) continue;
+      const s = closest(h, shelters, () => true, 90);
+      if (s) doAct(h, "cower", 8, { to: nearSpot(s.position, 2), run: true, patience: 30, tag: "flee", bubble: pick(["To the shelter!", "Hide! Hide!", "The sky is angry again!"]) });
+    }
+  });
+};
+
+// ============================================================================
+// ---------- Families: partners, babies who take after their parents, growing old ----------
+// ============================================================================
+const YEAR = 20; // seconds of game time per year of life
+const FAMILY_NAMES = ["Stone", "River", "Oakley", "Ember", "Fernwood", "Hill", "Brook", "Ashford", "Moss", "Thorn", "Sky", "Marsh", "Flint", "Reed", "Cloud", "Meadow"];
+const GRAY_HAIR = new THREE.MeshStandardMaterial({ color: 0xd8d8d8 });
+const graves = [];
+let nextBaby = 0, nextPassing = 0;
+const adult = h => (h.userData.years ?? 30) >= 18;
+const famAddHuman = addHuman;
+addHuman = (pos, young) => {
+  famAddHuman(pos, young);
+  const h = humans[humans.length - 1], u = h.userData;
+  Object.assign(u, { years: young ? 0 : 16 + Math.random() * 30, lifespan: 68 + Math.random() * 22, family: pick(FAMILY_NAMES), grows: !!young,
+                     adultSize: u.size, partner: null, parents: [], kids: [] });
+  if (!young) return;
+  const mom = closest(h, humans, o => o !== h && o.userData.partner?.parent && adult(o), 40);
+  if (!mom) return;
+  const dad = mom.userData.partner, a = mom.userData, b = dad.userData;
+  u.parents = [mom, dad];
+  u.family = a.family;
+  for (const k of TRAITS) u.p[k] = Math.round(clamp01((a.p[k] + b.p[k]) / 2 + rand(0.2)) * 100) / 100; // kids take after their parents (in place, so DID alters stay linked)
+  a.kids.push(h); b.kids.push(h);
+  remember(mom, "had a baby named " + u.name, 0.5, "I'm a parent now! My baby is called " + u.name + "!");
+  remember(dad, "had a baby named " + u.name, 0.5, "Did you hear? Our baby " + u.name + " was born!");
+  news(`👶 Baby ${u.name} ${u.family} is born to ${a.name} and ${b.name}!`, "baby");
+};
+// Good friends can become partners
+const famChat = chat;
+chat = (h, friend) => {
+  famChat(h, friend);
+  const a = h.userData, b = friend.userData;
+  if (!a.mind || !b.mind || a.partner || b.partner || !adult(h) || !adult(friend) || a.role || b.role) return;
+  if ((a.mind.bonds.get(friend) || 0) < 0.45 || (b.mind.bonds.get(h) || 0) < 0.45 || Math.random() > 0.3) return;
+  after(4.5, () => {
+    if (a.partner || b.partner || !friend.parent || !h.parent) return;
+    a.partner = friend; b.partner = h;
+    sayBubble(h, pick(["Will you be my partner? 💕", "I really like you. Partners? 💕", "You're my favorite person! 💕"]));
+    after(1.5, () => { sayBubble(friend, pick(["Yes! ❤️", "I'd love that! ❤️", "I thought you'd never ask! ❤️"])); for (let i = 0; i < 12; i++) particle(friend.position.clone().add(V(0, 2, 0)), 0xff5c9a, V(rand(1), 1.5, rand(1)), 1.5, true); });
+    remember(h, "became partners with " + b.name, 0.5, b.name + " and I are partners now! 💕");
+    remember(friend, "became partners with " + a.name, 0.5, a.name + " and I are partners now! 💕");
+    news(`💕 ${a.name} and ${b.name} are now partners!`, "love");
+  });
+};
+// Partners like to spend time together, and the faithful go to the temple to pray
+const famThink = think;
+think = h => {
+  const u = h.userData;
+  if (u.mind && !u.role && !u.horse && !u.flying) {
+    if (u.partner?.parent && !u.partner.userData.role && Math.random() < 0.08) return chat(h, u.partner);
+    const temple = temples.length && closest(h, temples, () => true, 150);
+    if (temple && Math.random() < 0.05 + u.mind.faith * 0.08) {
+      return doAct(h, "bow", 7, { to: nearSpot(temple.position, 3.5), face: temple.position, patience: 40,
+        bubble: pick(["Thank you, Sky Spirit!", "Please keep us safe.", "I come here every day.", "Bless my family, Sky Spirit."]),
+        next: () => { u.mind.faith = clamp01(u.mind.faith + 0.05); u.mind.mood = clamp01(u.mind.mood + 0.1); } });
+    }
+  }
+  famThink(h);
+};
+ROLES.passing = h => doAct(h, "sleep", 99);
+function passAway(h) {
+  const u = h.userData, spot = h.position.clone();
+  u.role = "passing";
+  u.act = null;
+  doAct(h, "sleep", 99, { bubble: "💤" });
+  after(4, () => {
+    let a = 0;
+    fx(dt => { // a gentle glow, and they fade away
+      a += dt;
+      h.scale.setScalar(Math.max(0.01, u.size * (1 - a / 2)));
+      if (Math.random() < dt * 20) particle(h.position.clone().add(V(rand(0.4), 0.5 + a, rand(0.4))), 0xfff3c0, V(0, 1.2, 0), 1.5, true);
+      if (a < 2) return true;
+      removeHuman(h);
+      return false;
+    });
+    const grave = new THREE.Group();
+    slab(grave, stoneMat, 0.6, 0.8, 0.15, 0, 0.4, 0);
+    oval(grave, stoneMat, 0, 0.8, 0, 0.3, 0.15, 0.075);
+    for (let i = 0; i < 3; i++) oval(grave, pick(clothMats), rand(0.3), 0.06, 0.3 + rand(0.1), 0.06, 0.06, 0.06); // flowers
+    grave.position.set(spot.x, groundHeight(spot.x, spot.z), spot.z);
+    addBent(grave);
+    graves.push(grave);
+    if (graves.length > 40) land.remove(graves.shift());
+    const loved = [u.partner, ...u.kids, ...u.parents].filter(o => o?.parent);
+    for (const o of loved) {
+      remember(o, "said goodbye to " + u.name, -0.3, "I miss " + u.name + " so much.");
+      if (o.userData.partner === h) o.userData.partner = null;
+      if (!o.userData.role && flatDist(o.position, spot) < 60) doAct(o, "bow", 5, { to: nearSpot(spot, 2), face: spot, bubble: "Goodbye, " + u.name + ". I'll miss you." });
+    }
+    news(`🕊️ ${u.name} ${u.family} passed away peacefully at age ${Math.floor(u.years)}${loved.length ? ", surrounded by family" : ""}.`);
+  });
+}
+function updateFamilies(dt) {
+  for (const h of humans) {
+    const u = h.userData;
+    if (u.years == null) continue;
+    u.years += dt / YEAR;
+    if (u.grows) {                                        // kids grow up slowly, year by year
+      if (u.years >= 16) { u.grows = false; h.scale.setScalar(u.size); }
+      else if (!u.flying) h.scale.setScalar(u.size * (0.55 + 0.45 * u.years / 16));
+    }
+    if (u.years > 60 && !u.gray) {                        // grey hair, and a bit slower
+      u.gray = true;
+      h.traverse(o => { if (o.isMesh && hairMats.includes(o.material)) o.material = GRAY_HAIR; });
+      u.p.lazy = Math.min(1, u.p.lazy + 0.15);
+    }
+    if (u.years > u.lifespan && landTime > nextPassing && humans.length > 15 && !u.role && !u.horse && !u.servant && !u.flying
+        && h !== hero && h !== inventor && !u.act?.tag) { nextPassing = landTime + 10; passAway(h); }
+  }
+  // Partners have babies now and then
+  if (age.humans && landTime > nextBaby && humans.length < 200) {
+    nextBaby = landTime + 15;
+    const mom = pick(humans.filter(h => { const u = h.userData; return u.partner?.parent && u.years > 18 && u.years < 45 && u.kids.length < 3 && !u.role; }));
+    if (mom && Math.random() < 0.6) addHuman(nearSpot(mom.position, 2), true);
+  }
+}
+// The mind card also shows age and family
+const plainCardHTML = cardHTML;
+cardHTML = o => {
+  let html = plainCardHTML(o);
+  const u = o.userData;
+  if (!humans.includes(o) || u.years == null) return html;
+  const names = list => list.filter(x => x?.parent).map(x => x.userData.name).join(", ");
+  let fam = `<div class="sec">Family</div>Age ${Math.floor(u.years)}${u.years < 16 ? " (child)" : u.years > 60 ? " (elder)" : ""} · ${u.family} family`;
+  if (u.partner?.parent) fam += `<br>Partner: ${u.partner.userData.name} 💕`;
+  if (names(u.parents)) fam += `<br>Parents: ${names(u.parents)}`;
+  if (names(u.kids)) fam += `<br>Children: ${names(u.kids)}`;
+  if (u.learned) fam += `<br>School: ${Math.round(u.learned * 100)}% learned${u.graduated ? " 🎓" : ""}`;
+  if (u.island) fam += `<br>From: ${CULTURES[u.island.kind].name} (${CULTURES[u.island.kind].folk})`;
+  return html.replace('<div class="sec">Personality</div>', fam + '<div class="sec">Personality</div>');
+};
+
+// ============================================================================
+// ---------- Island peoples: every nearby island has its own culture ----------
+// ============================================================================
+const CULTURES = {
+  jungle:  { folk: "Palmfolk", name: "🌴 Jungle Island", cloth: 0x2e9d4a, goods: ["coconuts", "bananas", "parrot feathers"], hello: ["Aloha-ka!", "The jungle says hi!", "Want a coconut?"] },
+  desert:  { folk: "Dunefolk", name: "🌵 Desert Island", cloth: 0xe0b040, goods: ["spices", "glass beads", "cactus candy"], hello: ["Sun and sand, friend!", "Hot today. As always.", "Have you seen my camel?"] },
+  snowy:   { folk: "Frostfolk", name: "❄️ Snowy Island", cloth: 0x3a6ea5, goods: ["warm furs", "ice fish", "snow globes"], hello: ["Brrr, hello!", "Nice weather? Too warm!", "Want to build a snowman?"] },
+  volcano: { folk: "Emberfolk", name: "🌋 Volcano Island", cloth: 0xb03a2e, goods: ["obsidian", "hot peppers", "lava rocks"], hello: ["Warm greetings!", "The mountain grumbles today.", "Fire keeps us strong!"] }
+};
+const OUR_GOODS = ["bread", "steel tools", "glass windows", "horses", "woolly blankets", "books"];
+const strawMat = new THREE.MeshStandardMaterial({ color: 0xc9a25a, flatShading: true }), adobeMat = new THREE.MeshStandardMaterial({ color: 0xd2a36a });
+const snowMat = new THREE.MeshStandardMaterial({ color: 0xf4f8ff, roughness: 0.6 }), basaltMat = new THREE.MeshStandardMaterial({ color: 0x3c3633, flatShading: true });
+const tribes = [], tradeBoats = [];
+function islandHut(kind) {
+  const g = new THREE.Group();
+  if (kind === "jungle") {                      // round straw huts on stilts
+    for (const [x, z] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) slab(g, darkWood, 0.15, 1, 0.15, x, 0.5, z);
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(1.8, 1.8, 1.8, 12), strawMat); body.position.y = 1.9; g.add(body);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(2.6, 2.2, 12), strawMat); roof.position.y = 3.9; g.add(roof);
+  } else if (kind === "desert") {               // flat-roofed clay houses
+    slab(g, adobeMat, 3.6, 2.6, 3.2, 0, 1.3, 0);
+    slab(g, adobeMat, 3.9, 0.25, 3.5, 0, 2.7, 0);
+    slab(g, darkWood, 0.9, 1.6, 0.1, 0, 0.8, 1.62);
+  } else if (kind === "snowy") {                // igloos with a little tunnel
+    g.add(new THREE.Mesh(new THREE.SphereGeometry(2.2, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2), snowMat));
+    const tunnel = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, 1.4, 10, 1, false, 0, Math.PI), snowMat);
+    tunnel.rotation.set(Math.PI / 2, 0, Math.PI / 2); tunnel.position.set(0, 0, 2.2); g.add(tunnel);
+  } else {                                      // dark stone huts
+    slab(g, basaltMat, 3, 2.2, 3, 0, 1.1, 0);
+    const roof = new THREE.Mesh(new THREE.ConeGeometry(2.4, 1.6, 4), basaltMat); roof.rotation.y = Math.PI / 4; roof.position.y = 3; g.add(roof);
+  }
+  return g;
+}
+function settleIslands() {
+  age.islanders = true;
+  for (const isl of ISLANDS.slice(0, 4)) {
+    const C = CULTURES[isl.kind], toHome = V(-isl.x, 0, -isl.z).normalize();
+    const center = V(isl.x, 0, isl.z).addScaledVector(toHome, isl.r * (isl.kind === "volcano" ? 0.55 : 0.3));
+    center.y = groundHeight(center.x, center.z);
+    const tribe = { isl, C, center, people: [], friendship: 0, nextBoat: landTime + 40 + Math.random() * 80, said: {} };
+    for (let i = 0; i < 6; i++) {                // a ring of huts around a campfire
+      const a = i / 6 * Math.PI * 2, hut = islandHut(isl.kind), x = center.x + Math.cos(a) * 10, z = center.z + Math.sin(a) * 10;
+      hut.position.set(x, groundHeight(x, z), z);
+      hut.rotation.y = Math.atan2(center.x - x, center.z - z);
+      addBent(hut);
+    }
+    const fire = glowSprite(2.5);
+    fire.material.color.setHex(0xff8833);
+    fire.position.copy(center).add(V(0, 0.8, 0));
+    addBent(fire);
+    tribe.fire = fire;
+    const sign = makeLabel(C.name + " · The " + C.folk);
+    sign.scale.set(9, 1.7, 1);
+    sign.position.copy(center).add(V(0, 9, 0));
+    addBent(sign);
+    tribes.push(tribe);
+    for (let i = 0; i < 7; i++) addIslander(tribe, false);
+  }
+  news("🏝️ Explorers discover the other islands have their OWN peoples!");
+}
+function addIslander(tribe, young) {
+  addHuman(nearSpot(tribe.center, 8), young);
+  const h = humans[humans.length - 1], u = h.userData;
+  Object.assign(u, { role: "islander", island: tribe.isl, tribe, home: tribe.center, roam: 12, lifespan: 1e9 });
+  u.skirt.material = new THREE.MeshStandardMaterial({ color: tribe.C.cloth });
+  if (u.cape) u.cape.material = u.skirt.material;
+  bendMat(u.skirt.material);
+  setLabel(h, (u.alters ? "🎭 " : "") + u.name + " of the " + tribe.C.folk);
+  tribe.people.push(h);
+}
+ROLES.islander = h => {
+  const u = h.userData, T = u.tribe, line = Math.random() < 0.25 ? pick(T.C.hello) : null;
+  if (sunHeight < -0.1) return doAct(h, "sleep", 12, { to: nearSpot(T.center, 9), bubble: Math.random() < 0.2 ? "💤" : null });
+  const friend = pick(T.people.filter(o => o !== h && o.parent));
+  const r = Math.random();
+  if (r < 0.25 && friend) return doAct(h, "talk", 4, { chase: friend, near: 1.4, face: friend, bubble: line });
+  if (r < 0.45) { const a = Math.random() * 7; return doAct(h, pick(["dance", "warm", "sit"]), 6, { to: T.center.clone().add(V(Math.cos(a) * 2.5, 0, Math.sin(a) * 2.5)), face: T.center, bubble: line }); }
+  if (r < 0.6) return doAct(h, "forage", 6, { to: nearSpot(T.center, 14), bubble: Math.random() < 0.3 ? pick(["Fishing time!", "Look what I found!", "Yum."]) : null });
+  doAct(h, pick(["look", "idle", "stretch"]), 3, { to: nearSpot(T.center, 12), bubble: line });
+};
+// Trading boats row between the islands and our town
+function sendTradeBoat(T) {
+  const dir = V(T.isl.x, 0, T.isl.z).normalize(), home = shoreToward(dir), toHome = dir.clone().negate();
+  let from = V(T.isl.x, 0, T.isl.z);                 // walk from the island's middle toward us until we reach its beach
+  for (let r = 0; r < T.isl.r * 2; r += 2) { const p = V(T.isl.x, 0, T.isl.z).addScaledVector(toHome, r); if (groundHeight(p.x, p.z) < 0) { from = p; break; } }
+  const to = home.clone().addScaledVector(dir, 6).setY(0);
+  const boat = makeBoat();
+  const crate = slab(boat, woodMat, 0.9, 0.7, 0.9, 0, 0.75, -1);
+  const rower = new THREE.Group();
+  housePart(rower, MED_BOX, new THREE.MeshStandardMaterial({ color: T.C.cloth }), 0.45, 0.6, 0.35, 0, 0.75, 0.6);
+  oval(rower, pick(skinTones), 0, 1.25, 0.6, 0.16, 0.18, 0.16);
+  boat.add(rower);
+  boat.position.copy(from).setY(0.1);
+  addBent(boat);
+  const b = { boat, crate, from, to, leg: 0, t: 0, T };
+  tradeBoats.push(b);
+}
+function updateTrade(dt) {
+  for (const T of tribes) if (age.bronze && landTime > T.nextBoat && !tradeBoats.some(b => b.T === T)) { T.nextBoat = landTime + 120 + Math.random() * 120; sendTradeBoat(T); }
+  for (let i = tradeBoats.length - 1; i >= 0; i--) {
+    const b = tradeBoats[i], goal = b.leg === 0 ? b.to : b.leg === 2 ? b.from : null;
+    b.t += dt;
+    b.boat.userData.oars.forEach(o => o.rotation.x = Math.sin(b.t * 4) * 0.5 * o.userData.side);
+    b.boat.position.y = 0.1 + Math.sin(b.t * 2) * 0.08;
+    if (b.leg === 1) {                                 // on the beach: trading (or arguing)
+      if (b.t > 12) { b.leg = 2; b.crate.visible = true; }
+      continue;
+    }
+    const d = V(goal.x - b.boat.position.x, 0, goal.z - b.boat.position.z), len = d.length();
+    b.boat.rotation.y = Math.atan2(d.x, d.z);
+    b.boat.position.addScaledVector(d.normalize(), Math.min(len, 12 * dt));
+    if (len > 1) continue;
+    if (b.leg === 2) { land.remove(b.boat); tradeBoats.splice(i, 1); continue; }
+    b.leg = 1; b.t = 0;                               // arrived at our beach
+    const T = b.T, n = nameNear(b.to), good = pick(T.C.goods), ours = pick(OUR_GOODS);
+    const friendly = Math.random() < 0.75 + T.friendship * 0.2;
+    T.friendship = Math.max(-1, Math.min(1, T.friendship + (friendly ? 0.12 : -0.2)));
+    if (friendly) {
+      news(`⛵ Traders from the ${T.C.folk} bring ${good} and sail home with ${ours}!`);
+      const goods = slab(new THREE.Group(), woodMat, 0.9, 0.7, 0.9, 0, 0.35, 0).parent;
+      goods.position.copy(shoreToward(V(T.isl.x, 0, T.isl.z).normalize()));
+      addBent(goods);
+      b.crate.visible = false;
+      after(60, () => land.remove(goods));
+    } else news(`😠 ${n} and the ${T.C.folk} traders argue about fishing spots!`);
+    for (const h of humans) {
+      const u = h.userData;
+      if (u.role || u.flying || flatDist(h.position, b.to) > 45 || Math.random() < 0.5) continue;
+      doAct(h, friendly ? "wave" : "chest", 4, { to: nearSpot(b.to, 6), face: b.to, bubble: friendly ? pick(["Welcome, friends!", "Ooh, " + good + "!", "Trade with me!"]) : pick(["Those are OUR fish!", "Go home!", "Hmph!"]) });
+      remember(h, friendly ? "traded with the " + T.C.folk : "argued with the " + T.C.folk, friendly ? 0.15 : -0.15, friendly ? "The " + T.C.folk + " brought " + good + "!" : "The " + T.C.folk + " were so rude today!");
+    }
+    if (T.friendship > 0.6 && !T.said.friends) { T.said.friends = true; news(`🤝 Our town and the ${T.C.folk} are now best friends!`); }
+    if (T.friendship < -0.4 && !T.said.angry) { T.said.angry = true; news(`⚠️ Tensions rise between our town and the ${T.C.folk}...`); }
+  }
+  for (const T of tribes) {                           // new islanders are born, so the villages never empty
+    T.people = T.people.filter(o => o.parent);
+    if (T.people.length < 7 && Math.random() < 0.002) addIslander(T, true);
+    T.fire.scale.setScalar(2.2 + Math.random() * 0.6);
+  }
+}
+
+// ============================================================================
+// ---------- The end of child labor, and the first school ----------
+// ============================================================================
+let school = null, teacher = null;
+const SIGNS = ["No kids in factories!", "Children need SCHOOL!", "Let them play!", "Free the children!"];
+function startProtest() {
+  age.protest = true;
+  const reformer = pick(freeAdults());
+  if (!reformer) return;
+  Object.assign(reformer.userData, { role: "reformer", act: null });
+  setLabel(reformer, "📣 " + reformer.userData.name + " the Reformer");
+  for (const h of freeAdults().slice(0, 10)) {
+    const u = h.userData;
+    Object.assign(u, { role: "protester", act: null });
+    const sign = new THREE.Group();
+    slab(sign, woodMat, 0.06, 1.6, 0.06, 0, 0.8, 0);
+    const board = makeLabel(pick(SIGNS), "rgba(120,70,30,0.92)");
+    board.scale.set(1.8, 0.34, 1);
+    board.position.y = 1.7;
+    sign.add(board);
+    sign.position.set(0.35, 0.9, 0.15);
+    h.add(sign);
+    u.sign = sign;
+    bendLand();
+  }
+  news(`📣 ${reformer.userData.name} leads a march: "Children belong in SCHOOL!"`);
+}
+const CHANTS = ["What do we want? SCHOOLS!", "No more child labor!", "Kids should play, not work!", "Free the children!", "Shame on you, factory owners!"];
+const factoryDoor = h => { const f = closest(h, factories, () => true, 1e9); return f ? fSpot(f, rand(4), 13 + Math.random() * 3) : park.c; };
+ROLES.protester = h => doAct(h, pick(["cheer", "riot", "command"]), 4, { to: Math.random() < 0.6 ? factoryDoor(h) : nearSpot(park.c, 10), bubble: Math.random() < 0.4 ? pick(CHANTS) : null });
+ROLES.reformer = h => doAct(h, "command", 5, { to: factoryDoor(h), bubble: pick(["Children belong in SCHOOL, not in factories!", "Every child deserves to learn and play!", "We will not stop until the children are free!"]) });
+function banChildLabor() {
+  age.childFree = true;
+  for (const f of factories) {
+    const F = f.userData;
+    for (const h of F.workers.filter(w => w.userData.kid)) {
+      const u = h.userData;
+      Object.assign(u, { role: null, act: null, kid: false, fixY: null, size: u.adultSize || 0.95, years: 8 + Math.random() * 3, grows: true });
+      setLabel(h, (u.alters ? "🎭 " : "") + u.name + " the " + u.kind);
+      remember(h, "was set free from the factory", 0.7, "I'm FREE! No more factory, ever!");
+      doAct(h, "dance", 4, { to: nearSpot(park.c, 12), run: true, patience: 40, bubble: pick(["I'm FREE!", "Sunshine!", "I can go home!", "No more machines!"]) });
+    }
+    F.workers = F.workers.filter(w => !w.userData.kid);
+  }
+  for (const h of humans) {
+    const u = h.userData;
+    if (u.role === "foreman") sayBubble(h, pick(["Hmph. Fine.", "Who will work the machines now?!", "This is a disaster for business!"]));
+    if (u.role === "protester" || u.role === "reformer") {
+      if (u.sign) { h.remove(u.sign); u.sign = null; }
+      if (u.role === "reformer") setLabel(h, "🏅 " + u.name + " the Reformer");
+      Object.assign(u, { role: null, act: null });
+      doAct(h, "cheer", 4, { bubble: pick(["WE DID IT!", "Hooray!", "The children are free!"]) });
+      remember(h, "helped end child labor", 0.6, "We ended child labor! I marched with the signs!");
+    }
+  }
+  news("⚖️ CHILD LABOR IS BANNED! The factory kids are free!");
+  sfx.fanfare();
+}
+const SCHOOL_W = 14, SCHOOL_D = 10;
+const sSpot = (x, z) => { const p = V(x, 0, z).applyAxisAngle(UP, school.rotation.y).add(school.position); p.y = school.userData.floor; return p; };
+function buildSchool() {
+  age.school = true;
+  const away = [park.c, ...factories.map(f => f.position), ...temples.map(t => t.position)];
+  const c = flatSpot(away, 26, 8), base = (c.top ?? c.y) + 0.3, g = new THREE.Group();
+  clearHouses(c, 13);
+  g.position.set(c.x, base, c.z);
+  g.rotation.y = Math.atan2(park.c.x - c.x, park.c.z - c.z);
+  slab(g, stoneMat, SCHOOL_W + 0.5, 6, SCHOOL_D + 0.5, 0, -3, 0);
+  hollowWalls(g, stuccoMat, SCHOOL_W, SCHOOL_D, 4.5, 2.4, 3);
+  housePart(g, MED_ROOF, terracottaMat, SCHOOL_W * 1.45, 3, SCHOOL_D * 1.45, 0, 4.5 + 1.5, 0);
+  housePart(g, MED_BOX, woodMat, SCHOOL_W - 0.5, 0.1, SCHOOL_D - 0.5, 0, 0.05, 0);       // plank floor
+  housePart(g, MED_BOX, new THREE.MeshStandardMaterial({ color: 0x1f3a2a }), 5, 2, 0.08, 0, 2.2, -SCHOOL_D / 2 + 0.3); // blackboard
+  housePart(g, MED_BOX, darkWood, 2, 0.8, 0.9, 3.5, 0.4, -3.4);                          // the teacher's desk
+  for (const z of [-1.5, 0.6, 2.7]) for (const x of [-4.5, -1.5, 1.5, 4.5]) housePart(g, MED_BOX, woodMat, 1.4, 0.5, 0.6, x, 0.25, z); // low desks
+  for (const s of [-1, 1]) for (let i = 0; i < 3; i++) housePart(g, MED_BOX, glassMat, 0.1, 1.4, 1.4, s * (SCHOOL_W / 2 + 0.02), 2.4, -3 + i * 3);
+  slab(g, stuccoMat, 1.6, 2, 1.6, 0, 7.3, SCHOOL_D / 2 - 1);                              // bell tower
+  oval(g, goldMat, 0, 7.2, SCHOOL_D / 2 - 1, 0.4, 0.45, 0.4);                            // the school bell
+  slab(g, ironMat, 0.08, 6, 0.08, SCHOOL_W / 2 + 2, 3, SCHOOL_D / 2 + 2);                 // flag pole
+  slab(g, clothMats[1], 1.4, 0.8, 0.03, SCHOOL_W / 2 + 2.7, 5.5, SCHOOL_D / 2 + 2);
+  const label = makeLabel("🏫 School");
+  label.scale.set(5, 0.95, 1);
+  label.position.y = 10;
+  g.add(label);
+  g.userData = { floor: base + 0.1, nextBell: 0 };
+  addBent(g);
+  solidify(g, 9);
+  platforms.push({ c: g.position, hw: SCHOOL_W / 2, hd: SCHOOL_D / 2, rot: g.rotation.y, y: base + 0.1 });
+  school = g;
+  teacher = pick(freeAdults());
+  if (teacher) { Object.assign(teacher.userData, { role: "teacher", act: null }); setLabel(teacher, "📚 " + teacher.userData.name + " the Teacher"); }
+  news("🏫 The first SCHOOL opens! Every child goes to class.");
+}
+const LESSONS = ["A, B, C, D...", "2 + 2 = 4!", "The planet is ROUND!", "Plants eat sunlight!", "I can write my name!", "7 x 8 = 56!", "Stars are faraway suns!", "Can we go outside yet?", "I love science!", "The moon has phases!"];
+const TEACH = ["Today: why the planet is round.", "Who knows what 3 x 4 is?", "Open your books, please.", "Very good! Gold star!", "Let's learn about the stars.", "Quiet, please!", "Great question!"];
+const schoolDay = () => sunHeight > 0.15;
+ROLES.student = h => {
+  const u = h.userData;
+  if (!(u.grows ? u.years < 16 : h.scale.x < u.size * 0.85)) { u.role = null; return think(h); } // all grown up
+  if (!schoolDay()) { u.role = null; return goToBed(h); }    // home time
+  if (Math.random() < 0.25) return doAct(h, pick(["dance", "run", "wave"]), 5, { to: sSpot(rand(6), SCHOOL_D / 2 + 4 + Math.random() * 4), run: true, bubble: Math.random() < 0.3 ? pick(["Recess!", "Tag, you're it!", "Wheee!"]) : null }); // recess in the yard
+  const k = u.desk ?? (u.desk = Math.floor(Math.random() * 12)), x = [-4.5, -1.5, 1.5, 4.5][k % 4], z = [-1.5, 0.6, 2.7][Math.floor(k / 4) % 3];
+  doAct(h, "sit", 8, { to: sSpot(x, z + 0.7), face: sSpot(0, -SCHOOL_D / 2), patience: 40, bubble: Math.random() < 0.35 ? pick(LESSONS) : null,
+    next: () => { u.learned = Math.min(1, (u.learned || 0) + 0.04); if (u.mind) u.mind.mood = clamp01(u.mind.mood + 0.03); } });
+};
+ROLES.teacher = h => {
+  if (!schoolDay()) return goToBed(h);
+  doAct(h, pick(["command", "talk", "talk"]), 5, { to: sSpot(rand(1.5), -SCHOOL_D / 2 + 1.4), face: sSpot(0, 2), patience: 40, bubble: Math.random() < 0.5 ? pick(TEACH) : null });
+};
+function updateSchool() {
+  if (!school) return;
+  const S = school.userData;
+  if (schoolDay() && landTime > S.nextBell) {         // the bell rings, and children walk to school
+    S.nextBell = landTime + DAY_SECONDS;
+    if (camera.position.distanceTo(school.position) < 120) [1200, 900, 1200, 900].forEach((f, i) => tone(f, 0.4, "sine", 0.06, f, i * 0.3));
+    news("🔔 The school bell rings. Time for class!", "bell");
+  }
+  if (!schoolDay()) return;
+  for (const h of humans) {
+    const u = h.userData;
+    if (u.role || u.horse || u.servant || u.flying || u.island) continue;
+    const kid = u.grows ? u.years < 16 && u.years > 5 : h.scale.x < u.size * 0.85;
+    if (kid) { u.role = "student"; u.act = null; }
+    else if (u.learned && !u.graduated && u.years >= 16) {
+      u.graduated = true;
+      news(`🎓 ${u.name} graduates from school!`, "grad");
+      remember(h, "graduated from school", 0.4, "I graduated! I can read AND do math!");
+    }
+  }
+}
+
+// ============================================================================
+// ---------- The Modern Age: electricity, trains and airplanes ----------
+// ============================================================================
+const lamps = [], windowGlows = [], planes = [];
+let train = null, track = null;
+const cleverest = () => freeAdults().sort((a, b) => ((b.userData.learned || 0) + b.userData.p.curious) - ((a.userData.learned || 0) + a.userData.p.curious))[0];
+function inventorSays(what, line) {
+  const h = cleverest(), n = h ? h.userData.name : "a clever inventor";
+  if (h) { remember(h, "invented " + what, 0.6, "I invented " + what + "! Me!"); doAct(h, "cheer", 4, { bubble: line }); }
+  news(`💡 ${n}${h?.userData.learned ? ", who learned science at school," : ""} invents ${what}!`);
+}
+function startElectricity() {
+  age.electric = true;
+  inventorSays("ELECTRICITY", "It's alive! ⚡");
+  const c = quietSpot(9), base = (c.top ?? c.y) + 0.2, g = new THREE.Group();
+  if (cityHomes.length) clearHouses(c, 13);
+  slab(g, stoneMat, 17, 5, 11, 0, -2.5, 0);
+  slab(g, houseBrick, 16, 8, 10, 0, 4, 0);
+  for (const x of [-4, 4]) {                                       // cooling towers
+    const tw = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 3.2, 12, 20, 1, true), new THREE.MeshStandardMaterial({ color: 0xcfcac2, side: THREE.DoubleSide }));
+    tw.position.set(x, 6, -8.5);
+    g.add(tw);
+  }
+  const zap = [];
+  for (const x of [-5, 0, 5]) { const s = glowSprite(1.6); s.material.color.setHex(0x88ccff); s.position.set(x, 8.8, 5.2); g.add(s); zap.push(s); slab(g, ironMat, 0.3, 1, 0.3, x, 8.3, 5.2); }
+  const label = makeLabel("⚡ Power Station");
+  label.scale.set(6, 1.15, 1);
+  label.position.y = 15;
+  g.add(label);
+  g.position.set(c.x, base, c.z);
+  g.userData.zap = zap;
+  addBent(g);
+  solidify(g, 10);
+  fx(() => { zap.forEach(s => s.scale.setScalar(1.2 + Math.random() * 0.9)); if (Math.random() < 0.03 && camera.position.distanceTo(g.position) < 40) tone(120, 0.3, "sawtooth", 0.015); return !!g.parent; });
+  if (roadLoop) roadLoop.forEach((p, i) => {                      // streetlights along the ring road
+    if (i % 2) return;
+    const q = roadLoop[(i + 1) % roadLoop.length], dir = V(q.x - p.x, 0, q.z - p.z).normalize(), out = V(dir.z, 0, -dir.x);
+    const lamp = new THREE.Group();
+    slab(lamp, ironMat, 0.12, 4.6, 0.12, 0, 2.3, 0);
+    slab(lamp, ironMat, 1.2, 0.08, 0.08, -0.6, 4.5, 0);
+    const bulb = glowSprite(3);
+    bulb.material.color.setHex(0xffd890);
+    bulb.position.set(-1.1, 4.3, 0);
+    lamp.add(bulb);
+    lamp.position.copy(p).addScaledVector(out, 3.6).setY(groundHeight(p.x + out.x * 3.6, p.z + out.z * 3.6));
+    lamp.rotation.y = Math.atan2(out.x, out.z) - Math.PI / 2;
+    addBent(lamp);
+    lamps.push(bulb);
+  });
+  for (const g2 of cityHomes) {                                  // a light in every window
+    const d = g2.userData.dims;
+    if (!d) continue;
+    const w = glowSprite(1.4);
+    w.material.color.setHex(0xffc864);
+    w.position.set(d.w * 0.22, d.hgt * 0.5, d.d / 2 + 0.2);
+    g2.add(w);
+    bendMat(w.material);
+    windowGlows.push(w);
+  }
+}
+function pathPoint(loop, s) { // a spot s meters along a closed loop of points, with its height and heading
+  s = ((s % loop.total) + loop.total) % loop.total;
+  let i = 0;
+  while (s > loop.lengths[i]) { s -= loop.lengths[i]; i = (i + 1) % loop.length; }
+  const a = loop[i], b = loop[(i + 1) % loop.length], k = s / loop.lengths[i];
+  return { p: a.clone().lerp(b, k), heading: Math.atan2(b.x - a.x, b.z - a.z) };
+}
+function startTrain() {
+  age.train = true;
+  inventorSays("the STEAM TRAIN", "All aboard! 🚂");
+  const c = park.c, pts = [];
+  for (let i = 0; i < 64; i++) {
+    const a = i / 64 * Math.PI * 2;
+    let r = park.r + 72;
+    while (r > park.r + 56 && groundHeight(c.x + Math.cos(a) * r, c.z + Math.sin(a) * r) < 1.5) r -= 2;
+    const x = c.x + Math.cos(a) * r, z = c.z + Math.sin(a) * r;
+    pts.push(V(x, Math.max(groundHeight(x, z), 0.8) + 0.25, z));
+  }
+  for (let i = 0; i < 2; i++) pts.forEach((p, k) => { const a = pts[(k + 63) % 64], b = pts[(k + 1) % 64]; p.y = (a.y + p.y * 2 + b.y) / 4; }); // smooth the bumps
+  track = pts;
+  let total = 0;
+  track.lengths = track.map((p, i) => { const l = p.distanceTo(track[(i + 1) % 64]); total += l; return l; });
+  track.total = total;
+  let puffs = 0;
+  for (let i = cityHomes.length - 1; i >= 0; i--) {                // houses in the way move aside
+    const hp = cityHomes[i].position;
+    if (track.some((p, k) => segDist(hp, p, track[(k + 1) % 64]) < 6)) { if (puffs++ < 6) puff(hp); land.remove(cityHomes[i]); cityHomes.splice(i, 1); }
+  }
+  const sleepers = new THREE.InstancedMesh(new THREE.BoxGeometry(2.6, 0.15, 0.4), darkWood, Math.ceil(total / 1.1) + 70);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+  let n = 0;
+  track.forEach((p, i) => {
+    const b = track[(i + 1) % 64], len = track.lengths[i], dir = b.clone().sub(p).normalize();
+    for (let s = 0; s < len; s += 1.1) {
+      q.setFromUnitVectors(V(0, 0, 1), dir);
+      m.compose(p.clone().addScaledVector(dir, s), q, V(1, 1, 1));
+      sleepers.setMatrixAt(n++, m);
+    }
+    for (const side of [-0.7, 0.7]) {                              // two steel rails
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.15, len + 0.1), ironMat);
+      rail.position.copy(p).lerp(b, 0.5).add(V(dir.z * side, 0.15, -dir.x * side));
+      rail.lookAt(b.x + dir.z * side, b.y + 0.15, b.z - dir.x * side);
+      addBent(rail);
+      if (p.y < 1.2) { const post = slab(new THREE.Group(), darkWood, 0.3, 3, 0.3, 0, -1.5, 0).parent; post.position.copy(p); addBent(post); } // a little bridge over water
+    }
+  });
+  sleepers.count = n;
+  addBent(sleepers);
+  train = { cars: [], s: 0, speed: 11, nextWhistle: 0 };
+  const red = new THREE.MeshStandardMaterial({ color: 0x8b1e1e, metalness: 0.3, roughness: 0.5 }), black = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, metalness: 0.5, roughness: 0.4 });
+  const loco = new THREE.Group();
+  const boiler = new THREE.Mesh(new THREE.CylinderGeometry(0.85, 0.85, 4, 16), black);
+  boiler.rotation.x = Math.PI / 2; boiler.position.set(0, 1.6, 0.6); loco.add(boiler);
+  slab(loco, red, 1.9, 2.2, 1.8, 0, 2, -1.9);                      // the driver's cab
+  slab(loco, black, 2.1, 0.15, 2, 0, 3.15, -1.9);
+  const chimney = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.22, 1.2, 10), black);
+  chimney.position.set(0, 2.9, 2); loco.add(chimney);
+  slab(loco, red, 2, 0.4, 5.6, 0, 0.6, 0);
+  const lamp = glowSprite(1.2); lamp.material.color.setHex(0xfff2b0); lamp.position.set(0, 1.9, 2.75); loco.add(lamp);
+  loco.userData.chimney = V(0, 3.6, 2);
+  train.cars.push(loco);
+  for (let k = 0; k < 3; k++) {
+    const car = new THREE.Group(), paint = k % 2 ? red : new THREE.MeshStandardMaterial({ color: 0x1e4a7a, metalness: 0.3, roughness: 0.5 });
+    slab(car, paint, 2, 1.8, 5, 0, 1.6, 0);
+    slab(car, black, 2.2, 0.15, 5.2, 0, 2.55, 0);
+    for (const s of [-1, 1]) for (let w = 0; w < 3; w++) { slab(car, glassMat, 0.05, 0.6, 0.9, s * 1.01, 1.9, -1.5 + w * 1.5); oval(car, pick(skinTones), s * 0.6, 2.05, -1.5 + w * 1.5, 0.16, 0.18, 0.16); } // passengers at the windows
+    train.cars.push(car);
+  }
+  for (const car of train.cars) {
+    car.userData.wheels = [];
+    for (const z of [-1.6, 1.6]) for (const s of [-0.85, 0.85]) { const w = new THREE.Mesh(WHEEL_GEO, black); w.position.set(s, 0.45, z); car.add(w); car.userData.wheels.push(w); }
+    addBent(car);
+  }
+  news("🚂 The first TRAIN chugs around the island!");
+}
+function updateTrain(dt) {
+  if (!train) return;
+  train.s += train.speed * dt;
+  train.cars.forEach((car, k) => {
+    const { p, heading } = pathPoint(track, train.s - k * 5.8);
+    car.position.copy(p).add(V(0, 0.15, 0));
+    car.rotation.y = heading;
+    for (const w of car.userData.wheels) w.rotation.x += train.speed * dt / 0.45;
+  });
+  const loco = train.cars[0];
+  if (Math.random() < dt * 10) particle(loco.localToWorld(loco.userData.chimney.clone()), 0xeeeeee, V(rand(0.5), 2.5, rand(0.5)), 3);
+  if (landTime > train.nextWhistle && camera.position.distanceTo(loco.position) < 90) { train.nextWhistle = landTime + 25; sfx.whistle(); }
+  if (Math.random() < dt * 0.5) {
+    const h = closest(loco, humans, o => !o.userData.role && !o.userData.act?.tag, 14);
+    if (h) doAct(h, "wave", 3, { face: loco, bubble: pick(["Choo choo!", "Wave to the train!", "Someday I'll ride it!", "So fast!"]) });
+  }
+}
+function makePlane(color) {
+  const g = new THREE.Group(), paint = new THREE.MeshStandardMaterial({ color, metalness: 0.2, roughness: 0.5 });
+  const body = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.25, 5, 10), paint);
+  body.rotation.x = Math.PI / 2; g.add(body);
+  for (const y of [-0.3, 0.9]) slab(g, paint, 8, 0.1, 1.3, 0, y, 0.6);   // two wings: a biplane
+  for (const s of [-1, 1]) slab(g, darkWood, 0.08, 1.2, 0.08, s * 2.8, 0.3, 0.6);
+  slab(g, paint, 2.6, 0.08, 0.8, 0, 0.1, -2.3);                        // tail
+  slab(g, paint, 0.08, 1, 0.8, 0, 0.6, -2.3);
+  const prop = slab(g, darkWood, 2.2, 0.15, 0.05, 0, 0, 2.6);
+  oval(g, pick(skinTones), 0, 0.7, -0.4, 0.2, 0.22, 0.2);              // the pilot
+  g.rotation.order = "YXZ";
+  g.userData.prop = prop;
+  return g;
+}
+function startPlanes() {
+  age.planes = true;
+  inventorSays("the AIRPLANE", "I can FLY! ✈️");
+  [0xd8402a, 0xf2c230, 0x2a7ad8].forEach((col, i) => {
+    const pl = makePlane(col), u = pl.userData, isl = ISLANDS[i % 4];
+    Object.assign(u, { route: [V(park.c.x, 40, park.c.z), V(isl.x, 45, isl.z)], leg: 0, heading: Math.random() * 7, bank: 0, speed: 26, nextDrone: 0 });
+    pl.position.set(park.c.x + rand(40), 40 + i * 5, park.c.z + rand(40));
+    addBent(pl);
+    planes.push(pl);
+  });
+  news("✈️ AIRPLANES fly from our town to the other islands!");
+}
+function updatePlanes(dt) {
+  for (const pl of planes) {
+    const u = pl.userData, goal = u.route[u.leg], to = V(goal.x - pl.position.x, 0, goal.z - pl.position.z);
+    if (to.length() < 30) {
+      u.leg = (u.leg + 1) % u.route.length;
+      if (u.leg === 0) { const T = tribes.find(T => flatDist(T.center, goal) < 120); if (T) news(`✈️ A plane visits the ${T.C.folk}. They wave from the ground!`, "plane"); }
+    }
+    const want = Math.atan2(to.x, to.z), turn = Math.atan2(Math.sin(want - u.heading), Math.cos(want - u.heading)), rate = Math.max(-0.5, Math.min(0.5, turn));
+    u.heading += rate * dt;
+    u.bank += (-rate * 1.2 - u.bank) * dt * 2;                      // lean into the turns
+    pl.position.x += Math.sin(u.heading) * u.speed * dt;
+    pl.position.z += Math.cos(u.heading) * u.speed * dt;
+    pl.position.y += (goal.y + Math.max(0, groundHeight(pl.position.x, pl.position.z)) - pl.position.y) * dt * 0.5;
+    pl.rotation.set(0, u.heading, u.bank);
+    u.prop.rotation.z += dt * 40;
+    if (landTime > u.nextDrone && camera.position.distanceTo(pl.position) < 70) { u.nextDrone = landTime + 1.2; tone(95, 1.2, "sawtooth", 0.02, 90); }
+  }
+}
+
+// The new chapters of the story
+STAGES.splice(STAGES.length - 1, 0,
+  [() => stageAt + 45, "📣 People start to PROTEST: \"Children belong in SCHOOL, not in factories!\" A brave reformer leads a march with signs.", startProtest],
+  [() => stageAt + 45, "⚖️ It worked! CHILD LABOR IS BANNED. The factory children run outside into the sunshine for the first time in years!", banChildLabor],
+  [() => stageAt + 25, "🏫 The town builds its first SCHOOL! Every day the bell rings, and the children learn reading, numbers and science.", buildSchool],
+  [() => stageAt + 60, "💡 The MODERN AGE begins with ELECTRICITY! A power station hums, and electric lights glow in streets and windows at night.", startElectricity],
+  [() => stageAt + 50, "🚂 The first TRAIN! A steam locomotive chugs around the island on new railway tracks, full of waving passengers.", startTrain],
+  [() => stageAt + 50, "✈️ The first AIRPLANES take off! They zoom over the city and fly all the way to the other islands and back.", startPlanes]
+);
+
+// ----- Every game step -----
+let nextTemple = 0;
+function updateModern(dt) {
+  love = Math.max(0, love - dt * 0.02);
+  fear = Math.max(0, fear - dt * 0.03);
+  if (landTime > nextTemple) {
+    nextTemple = landTime + 3;
+    drawNews();
+    if (humans.length > 5 && love >= [25, 55, 85][temples.length]) buildTemple();
+    if (humans.length > 5 && fear >= [35, 70][shelters.length]) buildShelter();
+  }
+  for (const t of temples) t.userData.orb.position.y = 2.6 + Math.sin(landTime * 1.5) * 0.3;
+  updateFamilies(dt);
+  if (!age.islanders && villages.length >= 2) settleIslands();
+  updateTrade(dt);
+  updateSchool();
+  updateTrain(dt);
+  updatePlanes(dt);
+  const night = sunHeight < 0.05;
+  if (lamps.length && lamps[0].visible !== night) { lamps.forEach(l => l.visible = night); windowGlows.forEach(w => w.visible = night); }
+}
+const plainUpdateGod = updateGod;
+updateGod = dt => { plainUpdateGod(dt); updateModern(dt); };
+const plainGodFrame = godFrame;
+godFrame = () => { plainGodFrame(); newsEl.style.display = onLand ? "block" : "none"; };
 
 // ---------- Game loop ----------
 const clock = new THREE.Clock();
