@@ -175,7 +175,7 @@ let star = null, planet = null, clouds = null, moon = null, cells = 0, inOcean =
 const PLANET_R = 3, ZONE_IN = 40, ZONE_OUT = 60; // Goldilocks Zone distances
 const CAMBRIAN_MINUTES = 1; // time until the meteor shower
 let era = "cells";           // "cells" → "cambrian" → "shower" → "after"
-let animals = 0, cambrianTime = 0, showerTime = 0, flash = 0, pangaea = null;
+let animals = 0, cambrianTime = 0, showerTime = 0, flash = 0, belt = null, pangaea = null;
 const meteors = [];
 
 // ---------- Space scene ----------
@@ -256,15 +256,26 @@ function makeStar() {
   ring.rotation.x = -Math.PI / 2;
   space.add(ring);
 
+  // Asteroid belt: leftover rocks orbiting outside the Goldilocks Zone
+  belt = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0),
+    new THREE.MeshStandardMaterial({ color: 0x8a7f72, flatShading: true }), 1500);
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
+  for (let i = 0; i < 1500; i++) {
+    const a = Math.random() * Math.PI * 2, r = 85 + Math.random() * 20, s = 0.2 + Math.random() * 0.6;
+    q.setFromEuler(new THREE.Euler(Math.random() * 7, Math.random() * 7, 0));
+    m.compose(new THREE.Vector3(Math.cos(a) * r, rand(2), Math.sin(a) * r), q, new THREE.Vector3(s, s, s));
+    belt.setMatrixAt(i, m);
+  }
+  space.add(belt);
   makeWorlds();
 
-  say("Star made! Planets and moons formed around it. Click inside the green ring (the Goldilocks Zone) to place YOUR planet.");
+  say("Star made! Planets, moons and an asteroid belt formed around it. Click inside the green ring (the Goldilocks Zone) to place YOUR planet.");
   setButtons([]);
 }
 
 // ---------- Other planets in the solar system ----------
 // Rocky planets close in, gas giants far out. None of them sit in the
-// Goldilocks Zone (40-60).
+// Goldilocks Zone (40-60) or the asteroid belt (85-105).
 const WORLD_TYPES = [
   { dist: 20,  r: 1.2, rock: "cratered" },                                                              // small and cratered, like Mercury
   { dist: 30,  r: 2.6, rock: "cloudy", air: [0xffd9a0, 0.9] },                                         // thick yellow clouds, like Venus
@@ -609,6 +620,14 @@ function updateGalaxy(dt, t) {
 }
 
 // Step 2: place a planet by clicking on the flat orbit plane
+// Ocean: deep dark blue and lighter shallow water, with ragged ice caps.
+// (Ocean and ice must stay more blue than red: isLand() checks that.)
+function oceanColor(x, y, z) {
+  const n = fbm(x * 4, y * 4, z * 4, 4);
+  const c = mixRGB([8, 30, 80], [30, 90, 160], smooth(0.3, 0.7, n));
+  return mixRGB(c, [235, 242, 250], smooth(0.86, 0.9, Math.abs(y) + (n - 0.5) * 0.1));
+}
+
 function placePlanet(e) {
   const ray = new THREE.Raycaster();
   ray.setFromCamera({ x: e.clientX / innerWidth * 2 - 1, y: -e.clientY / innerHeight * 2 + 1 }, camera);
@@ -618,13 +637,7 @@ function placePlanet(e) {
   if (d < ZONE_IN) return say("Too hot! Water would boil. Try farther out.");
   if (d > ZONE_OUT) return say("Too cold! Water would freeze. Try closer.");
 
-  // Ocean: deep dark blue and lighter shallow water, with ragged ice caps.
-  // (Ocean and ice must stay more blue than red: isLand() checks that.)
-  const map = sphereTexture(1024, 512, (x, y, z) => {
-    const n = fbm(x * 4, y * 4, z * 4, 4);
-    const c = mixRGB([8, 30, 80], [30, 90, 160], smooth(0.3, 0.7, n));
-    return mixRGB(c, [235, 242, 250], smooth(0.86, 0.9, Math.abs(y) + (n - 0.5) * 0.1));
-  }, (g, w, h) => {
+  const map = sphereTexture(1024, 512, oceanColor, (g, w, h) => {
     for (let i = 0; i < 4; i++) { // just a few small rocky islands for now
       paintLand(g, Math.random() * w, h * 0.2 + Math.random() * h * 0.6, 10);
     }
@@ -8009,6 +8022,7 @@ function playDriftCutscene() {
     box.remove();
     cutscene.on = false;
     setSpeed(wasSpeed || lastSpeed || 1);
+    paintContinents();
     say("🌍 Deep under the dinosaurs' feet, Pangaea is slowly breaking apart...");
   }
   const onKey = e => { if (e.code === "Escape" || e.code === "Enter") { e.stopPropagation(); finish(); } };
@@ -8228,6 +8242,46 @@ function mixC(hex, rgb, k) { // blend a "#rrggbb" color toward [r, g, b]
   return a.map((v, i) => Math.round(v + (rgb[i] - v) * k)).join(",");
 }
 
+// After the cutscene, the planet seen from space shows today's continents too.
+// The planet's map is a flat picture: x = around the planet, y = from the north pole to the south pole.
+function paintContinents() {
+  if (!planet) return;
+  const old = planet.material.map;
+  planet.material.map = sphereTexture(1024, 512, oceanColor, (g, w, h) => {
+    for (const c of CONTINENTS) {
+      const pts = c.v.map(v => [((Math.atan2(v.z, -v.x) / (Math.PI * 2) + 1) % 1) * w, Math.acos(v.y) / Math.PI * h]);
+      for (let i = 1; i < pts.length; i++) { // no jumps across the map's left/right edge
+        while (pts[i][0] - pts[i - 1][0] > w / 2) pts[i][0] -= w;
+        while (pts[i - 1][0] - pts[i][0] > w / 2) pts[i][0] += w;
+      }
+      const xs = pts.map(p => p[0]), minX = Math.min(...xs), maxX = Math.max(...xs);
+      const ys = pts.map(p => p[1]), minY = Math.min(...ys), maxY = Math.max(...ys);
+      const aroundPole = maxX - minX > w * 0.6; // Antarctica goes all the way around the south pole
+      for (const off of [-w, 0, w]) { // draw it 3 times so pieces that cross the edge show on both sides
+        if (maxX + off < 0 || minX + off > w) continue;
+        g.save();
+        g.beginPath();
+        pts.forEach(([x, y], i) => i ? g.lineTo(x + off, y) : g.moveTo(x + off, y));
+        if (aroundPole) { g.lineTo(pts[pts.length - 1][0] + off, h); g.lineTo(pts[0][0] + off, h); }
+        g.closePath();
+        g.fillStyle = c.ice ? "#e8eef4" : "#6e6a46"; // land must stay more red than blue (isLand checks that)
+        g.fill();
+        if (!c.ice) { // patches of desert, forest and rock
+          g.clip();
+          for (let k = 0; k < 60; k++) {
+            g.fillStyle = ["#7a6a4f", "#5e5444", "#5f6b3c", "#8a7a52"][k % 4];
+            g.beginPath();
+            g.ellipse(minX + off + Math.random() * (maxX - minX), minY + Math.random() * (maxY - minY), 3 + Math.random() * 14, 2 + Math.random() * 8, 0, 0, 7);
+            g.fill();
+          }
+        }
+        g.restore();
+      }
+    }
+  });
+  old.dispose();
+}
+
 // Start it once, at a random moment in the age of dinosaurs (before the asteroid shows up)
 let driftAt = 0, driftShown = false;
 const updateLandLifeBeforeDrift = updateLandLife;
@@ -8258,6 +8312,8 @@ function simulate(dt, t) {
     moon.userData.angle += dt * 0.6;
     moon.position.copy(planet.position).add(new THREE.Vector3(Math.cos(moon.userData.angle) * 7, 0, Math.sin(moon.userData.angle) * 7));
   }
+
+  if (belt) belt.rotation.y += dt * 0.01;
 
   for (const w of worlds) {
     w.angle += 7 / Math.pow(w.dist, 1.5) * dt; // Kepler's law again: far planets are slower
