@@ -175,7 +175,7 @@ let star = null, planet = null, clouds = null, moon = null, cells = 0, inOcean =
 const PLANET_R = 3, ZONE_IN = 40, ZONE_OUT = 60; // Goldilocks Zone distances
 const CAMBRIAN_MINUTES = 1; // time until the meteor shower
 let era = "cells";           // "cells" → "cambrian" → "shower" → "after"
-let animals = 0, cambrianTime = 0, showerTime = 0, flash = 0, belt = null;
+let animals = 0, cambrianTime = 0, showerTime = 0, flash = 0, pangaea = null;
 const meteors = [];
 
 // ---------- Space scene ----------
@@ -256,26 +256,15 @@ function makeStar() {
   ring.rotation.x = -Math.PI / 2;
   space.add(ring);
 
-  // Asteroid belt: leftover rocks orbiting outside the Goldilocks Zone
-  belt = new THREE.InstancedMesh(new THREE.DodecahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ color: 0x8a7f72, flatShading: true }), 1500);
-  const m = new THREE.Matrix4(), q = new THREE.Quaternion();
-  for (let i = 0; i < 1500; i++) {
-    const a = Math.random() * Math.PI * 2, r = 85 + Math.random() * 20, s = 0.2 + Math.random() * 0.6;
-    q.setFromEuler(new THREE.Euler(Math.random() * 7, Math.random() * 7, 0));
-    m.compose(new THREE.Vector3(Math.cos(a) * r, rand(2), Math.sin(a) * r), q, new THREE.Vector3(s, s, s));
-    belt.setMatrixAt(i, m);
-  }
-  space.add(belt);
   makeWorlds();
 
-  say("Star made! Planets, moons and an asteroid belt formed around it. Click inside the green ring (the Goldilocks Zone) to place YOUR planet.");
+  say("Star made! Planets and moons formed around it. Click inside the green ring (the Goldilocks Zone) to place YOUR planet.");
   setButtons([]);
 }
 
 // ---------- Other planets in the solar system ----------
 // Rocky planets close in, gas giants far out. None of them sit in the
-// Goldilocks Zone (40-60) or the asteroid belt (85-105).
+// Goldilocks Zone (40-60).
 const WORLD_TYPES = [
   { dist: 20,  r: 1.2, rock: "cratered" },                                                              // small and cratered, like Mercury
   { dist: 30,  r: 2.6, rock: "cloudy", air: [0xffd9a0, 0.9] },                                         // thick yellow clouds, like Venus
@@ -5673,14 +5662,23 @@ function startCambrian() {
 
 function startMeteorShower() {
   era = "shower";
-  say("WARNING! A meteor shower from the asteroid belt is hitting the planet!");
+  const img = planet.material.map.image; // the middle of the new supercontinent (kept away from the map's edges)
+  pangaea = { x: img.width * (0.3 + Math.random() * 0.4), y: img.height * (0.4 + Math.random() * 0.2) };
+  say("WARNING! Asteroids from deep space are crashing into the planet... and they're all landing in the SAME place!");
+}
+
+// The opposite of textureSpot: a spot on the flat texture -> a point on the planet's surface (local space)
+function surfacePoint(x, y) {
+  const img = planet.material.map.image, th = x / img.width * Math.PI * 2, ph = y / img.height * Math.PI;
+  return new THREE.Vector3(-Math.sin(ph) * Math.cos(th), Math.cos(ph), Math.sin(ph) * Math.sin(th)).multiplyScalar(PLANET_R);
 }
 
 function spawnMeteor() {
-  const a = Math.random() * Math.PI * 2, r = 85 + Math.random() * 20; // starts in the asteroid belt
   const m = new THREE.Mesh(new THREE.DodecahedronGeometry(0.3 + Math.random() * 0.4, 0),
     new THREE.MeshBasicMaterial({ color: 0xff8833 }));
-  m.position.set(Math.cos(a) * r, rand(2), Math.sin(a) * r);
+  const from = new THREE.Vector3(rand(1), rand(0.3), rand(1)).normalize(); // comes in from a random direction in deep space
+  m.position.copy(planet.position).addScaledVector(from, 40 + Math.random() * 25);
+  m.userData.spot = { x: pangaea.x + rand(130), y: pangaea.y + rand(70) }; // where it will hit: close to the others
   const fire = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex, blending: THREE.AdditiveBlending, depthWrite: false }));
   fire.scale.set(4, 4, 1);
   m.add(fire);
@@ -5692,11 +5690,12 @@ function updateMeteors(dt) {
   for (let i = meteors.length - 1; i >= 0; i--) {
     const m = meteors[i];
     // The planet's gravity pulls the meteor in
-    const toPlanet = planet.position.clone().sub(m.position).normalize();
-    m.position.addScaledVector(toPlanet, 40 * dt);
+    const s = m.userData.spot, target = planet.localToWorld(surfacePoint(s.x, s.y)); // the spot turns with the planet
+    const toSpot = target.sub(m.position), d = toSpot.length();
+    m.position.addScaledVector(toSpot.normalize(), Math.min(d, 40 * dt));
     m.rotation.x += dt * 3;
-    if (m.position.distanceTo(planet.position) < PLANET_R) {
-      impact(m.position);
+    if (d < 0.1 || m.position.distanceTo(planet.position) < PLANET_R) {
+      impact(s);
       space.remove(m);
       meteors.splice(i, 1);
     }
@@ -5721,8 +5720,8 @@ function isLand(pos) {
 }
 
 // A meteor hits: new land forms where it landed, and there's a flash
-function impact(pos) {
-  const s = textureSpot(pos), map = planet.material.map;
+function impact(s) { // s = spot on the planet's texture
+  const map = planet.material.map;
   paintLand(map.image.getContext("2d"), s.x, s.y, 8);
   map.needsUpdate = true;
   flash = 1;
@@ -5732,8 +5731,8 @@ function extinction() {
   era = "after";
   cells *= 0.15;
   animals *= 0.15;
-  say("The meteor shower is over. It built new land, but it ended the Cambrian Explosion: 85% of life died. " +
-      "Fly onto the brown land to walk on it!");
+  say("The asteroids stopped. They built PANGAEA: one giant supercontinent! But the impacts ended the Cambrian Explosion: 85% of life died. " +
+      "Fly onto Pangaea to walk on it!");
 }
 
 function updateCount() {
@@ -5760,7 +5759,7 @@ function updateCount() {
   if (era === "cambrian") {
     // Countdown to the meteor shower, shown as minutes:seconds
     const left = Math.ceil(CAMBRIAN_MINUTES * 60 - cambrianTime);
-    text += "  ·  ☄️ Meteor shower in " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
+    text += "  ·  ☄️ Asteroids arrive in " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2, "0");
   }
   document.getElementById("count").textContent = text;
 }
@@ -7910,6 +7909,335 @@ updateGod = dt => { plainUpdateGod(dt); updateModern(dt); };
 const plainGodFrame = godFrame;
 godFrame = () => { plainGodFrame(); newsEl.style.display = onLand ? "block" : "none"; };
 
+// ============================================================================
+// ---------- Cutscene: the continents drift apart (during the age of dinosaurs) ----------
+// Plays once, at a random moment between the first dinosaurs and the asteroid. The game pauses
+// while it plays. It is drawn on its own 2D canvas: a spinning globe where every continent turns
+// around its own pole (like real plate tectonics) from Pangaea to where it is today.
+const CS_DEG = Math.PI / 180;
+const llVec = (lon, lat) => new THREE.Vector3(Math.cos(lat * CS_DEG) * Math.sin(lon * CS_DEG), Math.sin(lat * CS_DEG), Math.cos(lat * CS_DEG) * Math.cos(lon * CS_DEG));
+
+// Outlines are [longitude, latitude] today (simplified). pan = [lon, lat, spin°]: where its middle sat in Pangaea.
+// move = [start, end]: when it drifts (0 = 200 million years ago, 1 = today). plate = moves together with another continent.
+const CONTINENTS = [
+  { name: "Africa", color: "#8f9a4c", pan: [10, -5, 0], move: [0, 1],
+    pts: [[-17,15],[-17,21],[-10,30],[-6,36],[10,37],[20,32],[32,31],[35,28],[43,12],[51,12],[42,-2],[40,-15],[35,-24],[32,-29],[20,-35],[17,-29],[12,-17],[13,-6],[9,4],[-8,4],[-14,10]] },
+  { name: "Madagascar", plate: "Africa", color: "#7d9a4a", label: false, pts: [[44,-13],[50,-15],[50,-25],[44,-25]] },
+  { name: "Eurasia", plate: "Africa", color: "#6f9a45", labels: [["Europe", 15, 52], ["Asia", 95, 48]],
+    pts: [[-9,37],[-9,43],[-2,47],[-5,48],[2,51],[8,54],[10,57],[5,62],[15,69],[28,71],[40,67],[60,70],[80,73],[100,77],[140,72],[160,70],[180,68],[180,64],[160,60],[142,59],[135,54],[141,46],[130,42],[122,40],[122,30],[110,20],[106,10],[100,13],[104,1],[98,8],[92,22],[88,27],[78,31],[70,28],[66,25],[57,25],[59,22],[52,16],[43,13],[39,21],[35,28],[33,31],[36,36],[27,37],[28,41],[22,40],[19,40],[13,45],[18,40],[16,38],[12,44],[8,44],[3,43]] },
+  { name: "Great Britain", plate: "Africa", color: "#6f9a45", label: false, pts: [[-5,50],[1,51],[-2,56],[-5,58],[-6,55]] },
+  { name: "North America", color: "#7fa04e", pan: [-48, 25, -15], move: [0.05, 0.75],
+    pts: [[-165,68],[-140,70],[-115,73],[-90,72],[-80,63],[-62,58],[-55,50],[-66,45],[-75,38],[-80,31],[-81,25],[-90,30],[-97,26],[-97,19],[-88,15],[-83,9],[-78,8],[-86,13],[-92,15],[-105,20],[-112,30],[-118,34],[-124,40],[-124,48],[-135,58],[-150,60],[-165,60]] },
+  { name: "Greenland", plate: "North America", color: "#9aa58a", ice: true, label: false,
+    pts: [[-55,60],[-43,60],[-20,70],[-20,82],[-60,82],[-70,77],[-55,68]] },
+  { name: "South America", color: "#6f9e48", pan: [-33, -20, 45], move: [0.2, 0.8],
+    pts: [[-80,9],[-72,12],[-62,11],[-50,0],[-35,-5],[-39,-15],[-48,-26],[-58,-38],[-65,-42],[-68,-52],[-74,-52],[-73,-40],[-71,-30],[-70,-18],[-76,-14],[-81,-5],[-80,1]] },
+  { name: "India", color: "#a39a50", pan: [42, -36, -40], move: [0.45, 0.965],
+    pts: [[68,24],[72,21],[77,8],[80,13],[80,16],[87,21],[92,22],[88,27],[78,31],[73,32],[70,28]] },
+  { name: "Antarctica", color: "#8a9a6a", ice: true, pan: [22, -65, 0], move: [0.15, 0.85],
+    pts: [[-180,-78],[-150,-77],[-120,-74],[-90,-72],[-75,-72],[-62,-64],[-58,-63],[-60,-70],[-40,-78],[-20,-73],[0,-70],[30,-69],[60,-67],[90,-66],[120,-66],[150,-69],[170,-72]] },
+  { name: "Australia", color: "#b08a4a", pan: [70, -50, 0], move: [0.55, 1],
+    pts: [[114,-22],[122,-18],[130,-12],[137,-12],[142,-11],[146,-19],[153,-25],[150,-37],[140,-38],[132,-32],[115,-34]] }
+];
+
+// Turn each outline into many small steps on the globe, so the coasts curve nicely
+for (const c of CONTINENTS) {
+  c.v = [];
+  for (let i = 0; i < c.pts.length; i++) {
+    let [lo1, la1] = c.pts[i], [lo2, la2] = c.pts[(i + 1) % c.pts.length];
+    if (lo2 - lo1 > 180) lo2 -= 360; else if (lo1 - lo2 > 180) lo2 += 360; // go the short way around
+    const n = Math.max(1, Math.ceil(Math.max(Math.abs(lo2 - lo1), Math.abs(la2 - la1)) / 3));
+    for (let k = 0; k < n; k++) c.v.push(llVec(lo1 + (lo2 - lo1) * k / n, la1 + (la2 - la1) * k / n));
+  }
+  c.center = c.v.reduce((s, v) => s.add(v), new THREE.Vector3()).normalize();
+  c.marks = (c.labels || [[c.name]]).map(([text, lo, la]) => ({ text, v: lo === undefined ? c.center : llVec(lo, la) }));
+}
+// The turn that carries each continent from today back to its Pangaea spot
+function pangaeaFit() {
+  for (const c of CONTINENTS) if (!c.plate) {
+    const [lo, la, spin] = c.pan;
+    c.q0 = new THREE.Quaternion().setFromUnitVectors(c.center, llVec(lo, la))
+      .multiply(new THREE.Quaternion().setFromAxisAngle(c.center, spin * CS_DEG));
+  }
+  for (const c of CONTINENTS) if (c.plate) { const o = CONTINENTS.find(k => k.name === c.plate); c.q0 = o.q0; c.move = o.move; }
+}
+pangaeaFit();
+
+const cutscene = { on: false, freeze: null };
+function playDriftCutscene() {
+  if (cutscene.on) return;
+  cutscene.on = true;
+  const wasSpeed = gameSpeed;
+  setSpeed(0); // pause the world while the movie plays
+
+  const box = document.createElement("div");
+  box.style.cssText = "position:fixed;inset:0;z-index:10000;cursor:default";
+  const cv = document.createElement("canvas");
+  cv.style.cssText = "width:100%;height:100%;display:block";
+  const skip = document.createElement("button");
+  skip.textContent = "Skip ⏭";
+  skip.style.cssText = "position:absolute;right:18px;top:16px;padding:6px 14px;font:600 14px system-ui,sans-serif;color:#fff;background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.35);border-radius:16px;cursor:pointer;opacity:0;transition:opacity 1s";
+  box.append(cv, skip);
+  document.body.appendChild(box);
+  setTimeout(() => skip.style.opacity = 1, 1500);
+  const ctx = cv.getContext("2d");
+
+  const stars = Array.from({ length: 320 }, () => ({ x: Math.random(), y: Math.random(), s: Math.random() * 1.6 + 0.3, ph: Math.random() * 7 }));
+  const sparks = [];
+  const view = new THREE.Matrix4(), q = new THREE.Quaternion(), still = new THREE.Quaternion(), p3 = new THREE.Vector3();
+  const sm = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+  const CAPTIONS = [ // [time, text]
+    [6.5, "Pangaea: ALL the land on Earth, joined into one supercontinent."],
+    [10, "Pangaea splits in two: LAURASIA in the north, GONDWANA in the south."],
+    [13, "The ATLANTIC OCEAN is born as North America pulls away from Africa."],
+    [16, "South America and Africa tear apart."],
+    [18.5, "India breaks free and races north across the ocean!"],
+    [21, "Australia says goodbye to Antarctica, which drifts to the South Pole and freezes."],
+    [23.3, "India CRASHES into Asia and pushes up the HIMALAYAS!"],
+    [25.5, "Today: the seven continents. They are still moving, about as fast as your fingernails grow!"],
+    [29.5, "...and the dinosaurs never noticed a thing."]
+  ];
+  const DRIFT0 = 10, DRIFT1 = 25, END = 32;
+  let time = 0, last = performance.now(), shake = 0, flash = 0, done = false;
+  const cues = new Set();
+  const cue = (name, at, fn) => { if (time >= at && !cues.has(name)) { cues.add(name); fn(); } };
+
+  function finish() {
+    if (done) return;
+    done = true;
+    removeEventListener("keydown", onKey, true);
+    box.remove();
+    cutscene.on = false;
+    setSpeed(wasSpeed || lastSpeed || 1);
+    say("🌍 Deep under the dinosaurs' feet, Pangaea is slowly breaking apart...");
+  }
+  const onKey = e => { if (e.code === "Escape" || e.code === "Enter") { e.stopPropagation(); finish(); } };
+  addEventListener("keydown", onKey, true);
+  skip.onclick = finish;
+
+  // Each continent's turn right now (0 = still Pangaea, 1 = today)
+  const turnOf = (c, p) => q.copy(c.q0).slerp(still, sm(c.move[0], c.move[1], p));
+  // Globe point -> screen. Points on the far side are pushed onto the globe's edge.
+  function toScreen(v, turn, cx, cy, R) {
+    p3.copy(v).applyQuaternion(turn).applyMatrix4(view);
+    let x = p3.x, y = p3.y;
+    const front = p3.z;
+    if (front < 0) { const l = Math.hypot(x, y) || 1; x /= l; y /= l; }
+    return [cx + x * R, cy - y * R, front];
+  }
+  function outline(c, turn, cx, cy, R) {
+    ctx.beginPath();
+    let seen = false;
+    c.v.forEach((v, i) => {
+      const [x, y, f] = toScreen(v, turn, cx, cy, R);
+      if (f > 0) seen = true;
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.closePath();
+    return seen;
+  }
+  function words(str, x, y, size, alpha, o = {}) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.font = `${o.weight || 800} ${size}px system-ui, -apple-system, sans-serif`;
+    ctx.textAlign = o.align || "center";
+    ctx.textBaseline = "middle";
+    if ("letterSpacing" in ctx) ctx.letterSpacing = (o.spacing || 0) + "px";
+    ctx.shadowColor = o.glow || "rgba(0,0,0,0.9)";
+    ctx.shadowBlur = o.blur ?? 14;
+    ctx.fillStyle = o.color || "#fff";
+    ctx.fillText(str, x, y);
+    ctx.restore();
+  }
+
+  function frame(now) {
+    if (done) return;
+    const dt = Math.min(0.05, (now - last) / 1000);
+    last = now;
+    time = cutscene.freeze ?? time + dt;
+    if (time > END) return finish();
+    const t = time;
+
+    const dpr = Math.min(devicePixelRatio || 1, 2), W = innerWidth, H = innerHeight;
+    if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, W, H);
+
+    // Story beats: sounds, shakes and flashes
+    cue("drone", 0.2, () => { tone(55, 9, "sine", 0.07, 48); tone(82, 9, "sine", 0.04, 73); });
+    cue("crack", 7, () => { shake = 14; noise(3.5, 0.35, 140); tone(42, 3, "sawtooth", 0.07, 28); });
+    cue("rip", DRIFT0, () => { shake = 8; noise(2, 0.2, 500); });
+    cue("crash", 23.3, () => { shake = 22; flash = 0.9; noise(2.5, 0.45, 220); tone(70, 1.6, "square", 0.08, 30); });
+    cue("today", 25.5, () => { tone(523, 1.2, "sine", 0.06); tone(659, 1.2, "sine", 0.05, 659, 0.15); tone(784, 1.6, "sine", 0.05, 784, 0.3); });
+    shake *= Math.pow(0.08, dt);
+    flash *= Math.pow(0.05, dt);
+
+    // Fade from the game into deep space (and back out at the end)
+    const black = sm(0, 1.4, t) * (1 - sm(END - 1.2, END, t));
+    ctx.fillStyle = `rgba(2,3,10,${black})`;
+    ctx.fillRect(0, 0, W, H);
+    const neb = ctx.createRadialGradient(W * 0.7, H * 0.3, 0, W * 0.7, H * 0.3, W * 0.6);
+    neb.addColorStop(0, `rgba(70,40,120,${0.25 * black})`);
+    neb.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = neb;
+    ctx.fillRect(0, 0, W, H);
+
+    // The globe spins about one full turn while the continents drift
+    const yaw = (Math.PI * 2 + 0.3) * sm(6, 27, t) + 0.02 * t;
+    view.makeRotationX(-0.17).multiply(new THREE.Matrix4().makeRotationY(yaw));
+    for (const s of stars) {
+      const x = ((s.x * W + yaw * 40) % W + W) % W;
+      ctx.fillStyle = `rgba(255,255,255,${black * (0.4 + 0.6 * Math.abs(Math.sin(t * 1.5 + s.ph)))})`;
+      ctx.fillRect(x, s.y * H, s.s, s.s);
+    }
+
+    const zoom = 0.04 + 0.96 * (1 - Math.pow(1 - sm(2.2, 6.2, t), 3)) + 0.05 * sm(25, END, t);
+    const R = Math.min(W, H) * 0.34 * zoom * (1 - sm(END - 1.4, END, t) * 0.6);
+    const cx = W / 2 + (Math.random() - 0.5) * shake, cy = H * 0.5 + (Math.random() - 0.5) * shake;
+    const p = sm(DRIFT0, DRIFT1, t) ** 0.85; // 0 = 200 million years ago, 1 = today
+    const globeA = sm(2, 3.2, t) * (1 - sm(END - 1, END, t));
+
+    if (globeA > 0) {
+      ctx.save();
+      ctx.globalAlpha = globeA;
+      // Glowing air around the planet
+      const air = ctx.createRadialGradient(cx, cy, R * 0.92, cx, cy, R * 1.28);
+      air.addColorStop(0, "rgba(110,180,255,0.65)");
+      air.addColorStop(1, "rgba(110,180,255,0)");
+      ctx.fillStyle = air;
+      ctx.beginPath(); ctx.arc(cx, cy, R * 1.3, 0, 7); ctx.fill();
+      // Ocean
+      const sea = ctx.createRadialGradient(cx - R * 0.35, cy - R * 0.35, R * 0.1, cx, cy, R);
+      sea.addColorStop(0, "#2f7fc4"); sea.addColorStop(0.7, "#0f3f80"); sea.addColorStop(1, "#06204a");
+      ctx.fillStyle = sea;
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.fill();
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, R, 0, 7); ctx.clip();
+
+      // Where Pangaea used to be: a faint dashed ghost
+      if (p > 0.02) {
+        ctx.setLineDash([4, 5]);
+        ctx.strokeStyle = `rgba(255,255,255,${0.28 * (1 - p)})`;
+        ctx.lineWidth = 1;
+        for (const c of CONTINENTS) if (outline(c, c.q0, cx, cy, R)) ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      // The continents
+      const crack = sm(6.8, 8, t) * (1 - sm(11, 14, t)); // glowing red-hot cracks
+      for (const c of CONTINENTS) {
+        const turn = turnOf(c, p);
+        if (!outline(c, turn, cx, cy, R)) continue;
+        const ice = c.ice ? sm(0.5, 1, p) : 0;
+        ctx.fillStyle = ice ? `rgb(${mixC(c.color, [236, 244, 250], ice)})` : c.color;
+        ctx.fill();
+        ctx.strokeStyle = "rgba(240,230,190,0.55)";
+        ctx.lineWidth = 1.2;
+        ctx.stroke();
+        if (crack > 0) {
+          ctx.save();
+          ctx.shadowColor = "#ff5a00";
+          ctx.shadowBlur = 18 + 10 * Math.sin(t * 9);
+          ctx.strokeStyle = `rgba(255,${120 + 60 * Math.sin(t * 7)},30,${crack})`;
+          ctx.lineWidth = 2.5 + 1.5 * crack;
+          ctx.stroke();
+          ctx.restore();
+          if (Math.random() < crack * 0.8) { // sparks fly out of the cracks
+            const v = c.v[Math.floor(Math.random() * c.v.length)];
+            const [x, y, f] = toScreen(v, turn, cx, cy, R);
+            if (f > 0) for (let k = 0; k < 3; k++) sparks.push({ x, y, vx: (Math.random() - 0.5) * 140, vy: -Math.random() * 120, life: 1 });
+          }
+        }
+      }
+      // Sunlight from the top left, night on the bottom right
+      const shade = ctx.createRadialGradient(cx - R * 0.45, cy - R * 0.4, R * 0.2, cx - R * 0.2, cy - R * 0.1, R * 1.7);
+      shade.addColorStop(0, "rgba(255,255,255,0.12)");
+      shade.addColorStop(0.45, "rgba(0,0,0,0)");
+      shade.addColorStop(1, "rgba(0,0,20,0.8)");
+      ctx.fillStyle = shade;
+      ctx.fillRect(cx - R, cy - R, R * 2, R * 2);
+      ctx.restore();
+      ctx.restore();
+    }
+
+    // Sparks
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    for (let i = sparks.length - 1; i >= 0; i--) {
+      const s = sparks[i];
+      s.x += s.vx * dt; s.y += s.vy * dt; s.vy += 160 * dt; s.life -= dt * 1.3;
+      if (s.life <= 0) { sparks.splice(i, 1); continue; }
+      ctx.fillStyle = `rgba(255,${150 + 100 * s.life},60,${s.life})`;
+      ctx.fillRect(s.x, s.y, 2.5, 2.5);
+    }
+    ctx.restore();
+
+    // Big names on the globe
+    const at = (c, v) => { const [x, y, f] = toScreen(v, turnOf(c, p), cx, cy, R); return f > 0.15 ? [x, y, f] : null; };
+    const big = Math.max(18, R * 0.13);
+    const pan = CONTINENTS.find(c => c.name === "Africa");
+    const pc = at(pan, llVec(20, 5));
+    if (pc) words("PANGAEA", pc[0], pc[1], big, sm(4.8, 6, t) * (1 - sm(9.2, 10, t)), { spacing: big * 0.25, glow: "rgba(255,200,120,0.8)", blur: 22 });
+    const laur = at(CONTINENTS.find(c => c.name === "Eurasia"), llVec(30, 55)), gond = at(pan, llVec(20, -15));
+    const halves = sm(10.3, 11, t) * (1 - sm(13.5, 14.5, t));
+    if (laur) words("LAURASIA", laur[0], laur[1], big * 0.55, halves, { spacing: 6 });
+    if (gond) words("GONDWANA", gond[0], gond[1], big * 0.55, halves, { spacing: 6 });
+    const names = sm(25.6, 26.6, t) * (1 - sm(END - 1.5, END - 0.8, t));
+    if (names > 0) for (const c of CONTINENTS) if (c.label !== false) for (const m of c.marks) {
+      const s = at(c, m.v);
+      if (s) words(m.text, s[0], s[1], Math.max(12, R * 0.065) * (0.8 + 0.2 * Math.min(1, names * 1.5)), names * Math.min(1, s[2] * 2), { weight: 700 });
+    }
+
+    // Letterbox bars, like a movie
+    const bar = H * 0.11 * sm(0, 1, t) * (1 - sm(END - 1, END, t));
+    ctx.fillStyle = "#000";
+    ctx.fillRect(0, 0, W, bar);
+    ctx.fillRect(0, H - bar, W, bar);
+
+    // Title, typed out letter by letter
+    const intro = "MEANWHILE, DEEP BENEATH THE DINOSAURS...";
+    words(intro.slice(0, Math.floor(intro.length * sm(0.6, 2.6, t))), W / 2, H * 0.5, Math.max(16, W * 0.022), 1 - sm(3.4, 4.2, t), { spacing: 4, weight: 700 });
+
+    // The clock: millions of years ago
+    const yearA = sm(4.5, 5.5, t) * (1 - sm(END - 1.2, END - 0.4, t));
+    const year = p >= 0.999 ? "TODAY" : Math.round(200 * (1 - p)) + " MILLION YEARS AGO";
+    words(year, W / 2, bar + Math.max(26, H * 0.06), Math.max(18, W * 0.026), yearA, { spacing: 3, color: p >= 0.999 ? "#ffe9a8" : "#ffffff", glow: "rgba(120,190,255,0.9)", blur: 20 });
+    if (yearA > 0 && p < 0.999) { // a progress line under the clock
+      const lw = Math.min(360, W * 0.4), lx = W / 2 - lw / 2, ly = bar + Math.max(26, H * 0.06) + Math.max(18, W * 0.022);
+      ctx.fillStyle = `rgba(255,255,255,${0.2 * yearA})`; ctx.fillRect(lx, ly, lw, 3);
+      ctx.fillStyle = `rgba(140,200,255,${yearA})`; ctx.fillRect(lx, ly, lw * p, 3);
+    }
+
+    // Caption in the bottom bar
+    let cap = null;
+    for (const c of CAPTIONS) if (t >= c[0]) cap = c;
+    if (cap) {
+      const next = CAPTIONS[CAPTIONS.indexOf(cap) + 1];
+      const a = sm(cap[0], cap[0] + 0.5, t) * (next ? 1 - sm(next[0] - 0.4, next[0], t) : 1 - sm(END - 1.2, END - 0.6, t));
+      words(cap[1], W / 2, H - bar / 2, Math.max(13, Math.min(22, W * 0.017)), a, { weight: 600, blur: 6 });
+    }
+
+    // White flash when India hits Asia
+    if (flash > 0.01) { ctx.fillStyle = `rgba(255,245,220,${flash})`; ctx.fillRect(0, 0, W, H); }
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+function mixC(hex, rgb, k) { // blend a "#rrggbb" color toward [r, g, b]
+  const n = parseInt(hex.slice(1), 16), a = [n >> 16, (n >> 8) & 255, n & 255];
+  return a.map((v, i) => Math.round(v + (rgb[i] - v) * k)).join(",");
+}
+
+// Start it once, at a random moment in the age of dinosaurs (before the asteroid shows up)
+let driftAt = 0, driftShown = false;
+const updateLandLifeBeforeDrift = updateLandLife;
+updateLandLife = function (dt, t) {
+  updateLandLifeBeforeDrift(dt, t);
+  if (driftShown || asteroidHit || landTime < DINOS_AT) return;
+  if (!driftAt) driftAt = DINOS_AT + 15 + Math.random() * (ASTEROID_AT - FALL_TIME - DINOS_AT - 45);
+  if (landTime > driftAt) { driftShown = true; playDriftCutscene(); }
+};
+
 // ---------- Game loop ----------
 const clock = new THREE.Clock();
 const forward = new THREE.Vector3(), right = new THREE.Vector3();
@@ -7930,8 +8258,6 @@ function simulate(dt, t) {
     moon.userData.angle += dt * 0.6;
     moon.position.copy(planet.position).add(new THREE.Vector3(Math.cos(moon.userData.angle) * 7, 0, Math.sin(moon.userData.angle) * 7));
   }
-
-  if (belt) belt.rotation.y += dt * 0.01;
 
   for (const w of worlds) {
     w.angle += 7 / Math.pow(w.dist, 1.5) * dt; // Kepler's law again: far planets are slower
