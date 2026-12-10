@@ -1808,18 +1808,8 @@ function asteroidImpact() {
   dust = 1;
   flash = 1;
 
-  // In space: a dark crater blasted into the land, with a glow you can see from orbit
+  // In space: a bright flash you can see from orbit (the planet's map stays the same: no crater, no new land)
   const hit = rockStart.clone().setLength(PLANET_R).add(planet.position);
-  const spot = textureSpot(hit), map = planet.material.map, ctx = map.image.getContext("2d");
-  paintLand(ctx, spot.x, spot.y, 6);                                       // it hits land
-  ctx.strokeStyle = "rgba(50,35,25,0.7)"; ctx.lineWidth = 2;
-  for (let i = 0; i < 16; i++) {                                           // rays of thrown-out rock
-    const a = i / 16 * Math.PI * 2, r = 25 + Math.random() * 20;
-    ctx.beginPath(); ctx.moveTo(spot.x, spot.y); ctx.lineTo(spot.x + Math.cos(a) * r, spot.y + Math.sin(a) * r * 0.5); ctx.stroke();
-  }
-  ctx.fillStyle = "#2a1c12"; ctx.beginPath(); ctx.arc(spot.x, spot.y, 12, 0, 7); ctx.fill();
-  ctx.strokeStyle = "#9a7a5a"; ctx.lineWidth = 3; ctx.stroke();           // crater rim
-  map.needsUpdate = true;
   space.remove(spaceRock);
   spaceBlast = glowSprite(2);
   spaceBlast.position.copy(planet.worldToLocal(hit.clone()));              // stuck to the planet, so it spins with it
@@ -8097,8 +8087,8 @@ function playDriftCutscene() {
     ctx.fillStyle = neb;
     ctx.fillRect(0, 0, W, H);
 
-    // The globe spins about one full turn while the continents drift
-    const yaw = (Math.PI * 2 + 0.3) * sm(6, 27, t) + 0.02 * t;
+    // The globe stays still, facing the Atlantic Ocean (so you can watch it open up)
+    const yaw = 0.52;
     view.makeRotationX(-0.17).multiply(new THREE.Matrix4().makeRotationY(yaw));
     for (const s of stars) {
       const x = ((s.x * W + yaw * 40) % W + W) % W;
